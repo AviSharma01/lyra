@@ -8,6 +8,7 @@ import { findCurrentLine } from "./lyrics/findCurrentLine";
 import { translateLines, type TranslationResult } from "./lyrics/translate";
 import { buildCacheKey, cacheGet, cacheSet } from "./lyrics/cache";
 import { lyricWindowLayout } from "./lyrics/lyricWindowLayout";
+import { trackKey } from "./lyrics/trackKey";
 
 interface SpotifyState {
   track: string;
@@ -23,11 +24,6 @@ type Playback = SpotifyState | null;
 
 // Nominal slot height in px: ~44px pair content + 20px between-pair gap + 8px buffer.
 const SLOT_HEIGHT = 72;
-
-// Stable key representing a track identity — changes trigger a new fetch.
-function trackKey(p: SpotifyState): string {
-  return `${p.track}::${p.artist}`;
-}
 
 type WindowSlot =
   | { type: "blank"; key: string }
@@ -202,10 +198,17 @@ export function LyricPanel() {
     setLyrics("fetching");
     setTranslationResult(null);
 
+    // Clearing the timer can't cancel a lookup whose timer has already fired, so after
+    // each await drop the result if the track (or its corrected duration) has moved on.
+    // That includes the cache write: the cache key omits duration, so a stale result
+    // could be served for the corrected key.
+    const superseded = () => fetchedKeyRef.current !== key;
+
     const timer = setTimeout(async () => {
       try {
         const ckey = buildCacheKey(playback.track, playback.artist);
         const cached = await cacheGet(ckey);
+        if (superseded()) return;
         if (cached) {
           setLyrics({ status: "synced", lines: cached.lines });
           setTranslationResult({ kind: "translated", perLine: cached.perLine });
@@ -218,16 +221,19 @@ export function LyricPanel() {
           playback.album,
           playback.duration_ms,
         );
+        if (superseded()) return;
         setLyrics(result);
 
         if (result.status !== "synced") return;
 
         const t = await translateLines(result.lines);
+        if (superseded()) return;
         if (t.kind !== "failed") {
           setTranslationResult(t);
           await cacheSet(ckey, { lines: result.lines, perLine: t.perLine });
         }
       } catch {
+        if (superseded()) return;
         setLyrics({ status: "failed" });
       }
     }, 400);
