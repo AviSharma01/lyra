@@ -1,4 +1,5 @@
 mod spotify;
+mod spotify_web;
 
 #[cfg(target_os = "macos")]
 use window_vibrancy::{apply_vibrancy, NSVisualEffectMaterial};
@@ -43,6 +44,81 @@ fn apply_tray_title<R: tauri::Runtime>(
     } else if let Some(text) = full_text {
         let truncated = truncate_for_tray(text, 35);
         let _ = tray.set_title(Some(truncated));
+    }
+}
+
+enum SpotifyStatus {
+    Disconnected,
+    Connecting,
+    Connected,
+}
+
+// Menu items have fixed ids, so state is shown by retexting one item and adding/removing Disconnect.
+struct SpotifyMenu<R: tauri::Runtime> {
+    menu: Menu<R>,
+    status: MenuItem<R>,
+    disconnect: MenuItem<R>,
+}
+
+// Manual impl: derive would demand R: Clone, which runtimes don't implement.
+impl<R: tauri::Runtime> Clone for SpotifyMenu<R> {
+    fn clone(&self) -> Self {
+        Self {
+            menu: self.menu.clone(),
+            status: self.status.clone(),
+            disconnect: self.disconnect.clone(),
+        }
+    }
+}
+
+impl<R: tauri::Runtime> SpotifyMenu<R> {
+    fn show(&self, status: SpotifyStatus) {
+        let (text, enabled) = match status {
+            SpotifyStatus::Disconnected => ("Connect Spotify…", true),
+            // Disabled so a second click can't try to bind the port again.
+            SpotifyStatus::Connecting => ("Connecting…", false),
+            SpotifyStatus::Connected => ("Spotify: Connected", false),
+        };
+        let _ = self.status.set_text(text);
+        let _ = self.status.set_enabled(enabled);
+        let _ = self.menu.remove(&self.disconnect);
+        if matches!(status, SpotifyStatus::Connected) {
+            let index = self
+                .menu
+                .items()
+                .ok()
+                .and_then(|items| items.iter().position(|i| i.id() == self.status.id()));
+            if let Some(index) = index {
+                let _ = self.menu.insert(&self.disconnect, index + 1);
+            }
+        }
+    }
+}
+
+fn start_spotify_login<R: tauri::Runtime>(spotify_menu: SpotifyMenu<R>) {
+    spotify_menu.show(SpotifyStatus::Connecting);
+    std::thread::spawn(move || {
+        let result = spotify_web::login();
+        #[cfg(debug_assertions)]
+        if let Err(reason) = result {
+            eprintln!("Spotify login failed: {reason}");
+        }
+        spotify_menu.show(if result.is_ok() {
+            SpotifyStatus::Connected
+        } else {
+            SpotifyStatus::Disconnected
+        });
+    });
+}
+
+fn disconnect_spotify<R: tauri::Runtime>(spotify_menu: &SpotifyMenu<R>) {
+    let result = spotify_web::disconnect();
+    #[cfg(debug_assertions)]
+    if let Err(reason) = result {
+        eprintln!("Spotify disconnect failed: {reason}");
+    }
+    if result.is_ok() {
+        spotify_menu.show(SpotifyStatus::Disconnected);
     }
 }
 
@@ -167,6 +243,41 @@ pub fn run() {
                 &[&now_playing, &separator, &show_hide, &theme_menu, &quit],
             )?;
 
+            // Without a build-time Client ID the app behaves exactly as before Phase 8.
+            let spotify_menu = if spotify_web::CLIENT_ID.is_some() {
+                let spotify_menu = SpotifyMenu {
+                    menu: menu.clone(),
+                    status: MenuItem::with_id(
+                        app,
+                        "spotify_connect",
+                        "Connect Spotify…",
+                        true,
+                        None::<&str>,
+                    )?,
+                    disconnect: MenuItem::with_id(
+                        app,
+                        "spotify_disconnect",
+                        "Disconnect",
+                        true,
+                        None::<&str>,
+                    )?,
+                };
+                // Before Quit, which is the last item.
+                let quit_index = menu.items()?.len() - 1;
+                menu.insert_items(
+                    &[&PredefinedMenuItem::separator(app)?, &spotify_menu.status],
+                    quit_index,
+                )?;
+                spotify_menu.show(if spotify_web::is_connected() {
+                    SpotifyStatus::Connected
+                } else {
+                    SpotifyStatus::Disconnected
+                });
+                Some(spotify_menu)
+            } else {
+                None
+            };
+
             // Clone items into the closure — Arc clones share the live menu item state.
             let minimal_ref = theme_minimal.clone();
             let immersive_ref = theme_immersive.clone();
@@ -187,6 +298,16 @@ pub fn run() {
                         let _ = minimal_ref.set_checked(false);
                         let _ = immersive_ref.set_checked(true);
                         app.emit("set-theme", "immersive").ok();
+                    }
+                    "spotify_connect" => {
+                        if let Some(m) = &spotify_menu {
+                            start_spotify_login(m.clone());
+                        }
+                    }
+                    "spotify_disconnect" => {
+                        if let Some(m) = &spotify_menu {
+                            disconnect_spotify(m);
+                        }
                     }
                     "quit" => app.exit(0),
                     _ => {}
