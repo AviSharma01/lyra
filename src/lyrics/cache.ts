@@ -7,6 +7,8 @@ export { buildCacheKey };
 export interface CachedEntry {
   lines: LyricLine[];
   perLine: (string | null)[];
+  // Written only for plain (unsynced) entries, so every row without it, old or new, is synced.
+  plain?: boolean;
 }
 
 interface CacheRow {
@@ -32,7 +34,11 @@ export async function cacheGet(key: string): Promise<CachedEntry | null> {
     // Old entries stored `translations: string[]`; new shape uses `perLine: (string|null)[]`.
     // Treat old-shaped entries as a miss so they re-translate with the new numbering scheme.
     if (!Array.isArray(raw.perLine)) return null;
-    return { lines: raw.lines as LyricLine[], perLine: raw.perLine as (string | null)[] };
+    return {
+      lines: raw.lines as LyricLine[],
+      perLine: raw.perLine as (string | null)[],
+      plain: raw.plain === true,
+    };
   } catch (err) {
     if (import.meta.env.DEV) console.log("[cache] get error:", err);
     return null;

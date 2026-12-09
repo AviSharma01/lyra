@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { exactReason, rejectedBy, searchReason, type LrclibEntry } from "./classify";
+import { plainRejectedBy, rejectedBy, searchReason, type LrclibEntry } from "./classify";
 
 const synced = "[00:01.00]line";
 
@@ -51,21 +51,35 @@ describe("rejectedBy", () => {
   });
 });
 
-describe("exactReason", () => {
-  it("prefers instrumental over synced, matching evaluate()", () => {
-    expect(exactReason({ instrumental: true, syncedLyrics: synced })).toBe("exact_instrumental");
+describe("plainRejectedBy", () => {
+  const good: LrclibEntry = { trackName: "Song", plainLyrics: "line", duration: 200 };
+
+  it("accepts a plain-only, same-title, same-duration candidate", () => {
+    expect(plainRejectedBy({ ...good, syncedLyrics: null }, "song", 200)).toBeNull();
   });
 
-  it("classifies synced", () => {
-    expect(exactReason({ syncedLyrics: synced, plainLyrics: "x" })).toBe("exact_synced");
+  it("rejects a candidate without plain lyrics", () => {
+    expect(plainRejectedBy({ ...good, plainLyrics: null }, "song", 200)).toBe("no_plain");
   });
 
-  it("classifies plain only", () => {
-    expect(exactReason({ syncedLyrics: null, plainLyrics: "x" })).toBe("exact_plain_only");
+  it("rejects plain text that parses to no lines", () => {
+    for (const plainLyrics of ["[Instrumental]", "[Intro]\n\n[Outro]", "  \n "]) {
+      expect(plainRejectedBy({ ...good, plainLyrics }, "song", 200)).toBe("no_plain");
+    }
   });
 
-  it("classifies empty", () => {
-    expect(exactReason({ syncedLyrics: null, plainLyrics: null })).toBe("exact_empty");
+  it("rejects a missing trackName as title", () => {
+    expect(plainRejectedBy({ ...good, trackName: undefined }, "song", 200)).toBe("title");
+  });
+
+  it("uses the gate's 2s duration boundary", () => {
+    expect(plainRejectedBy({ ...good, duration: 202 }, "song", 200)).toBeNull();
+    expect(plainRejectedBy({ ...good, duration: 197 }, "song", 200)).toBe("duration");
+  });
+
+  it("rejects a title mismatch and compares normalized titles", () => {
+    expect(plainRejectedBy({ ...good, trackName: "Other" }, "song", 200)).toBe("title");
+    expect(plainRejectedBy({ ...good, trackName: "Song (feat. X)" }, "song", 200)).toBeNull();
   });
 });
 

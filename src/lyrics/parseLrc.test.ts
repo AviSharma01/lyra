@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { parseLrc } from "./parseLrc";
+import { parseLrc, parsePlain } from "./parseLrc";
 
 describe("parseLrc", () => {
   it("returns [] for empty input", () => {
@@ -65,5 +65,33 @@ describe("parseLrc", () => {
   it("treats bracketed colons in lyrics as text, not metadata, when a timestamp is present", () => {
     const input = "[00:15.00]Hello [name:World] today";
     expect(parseLrc(input)).toEqual([{ timeMs: 15000, text: "Hello [name:World] today" }]);
+  });
+});
+
+describe("parsePlain", () => {
+  it("returns [] for empty input", () => {
+    expect(parsePlain("")).toEqual([]);
+    expect(parsePlain("  \n\n ")).toEqual([]);
+  });
+
+  it("trims lines and drops blank stanza breaks", () => {
+    expect(parsePlain("  one \n\n two\n")).toEqual([
+      { timeMs: 0, text: "one" },
+      { timeMs: 0, text: "two" },
+    ]);
+  });
+
+  it("drops lines that are only a section label", () => {
+    expect(parsePlain("[Chorus]\none\n [Verse 1] \ntwo")).toEqual([
+      { timeMs: 0, text: "one" },
+      { timeMs: 0, text: "two" },
+    ]);
+  });
+
+  it("keeps lines that merely contain brackets", () => {
+    expect(parsePlain("[x] text\ntext [x]")).toEqual([
+      { timeMs: 0, text: "[x] text" },
+      { timeMs: 0, text: "text [x]" },
+    ]);
   });
 });

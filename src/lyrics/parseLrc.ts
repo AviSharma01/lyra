@@ -57,3 +57,13 @@ export function parseLrc(lrc: string): LyricLine[] {
     .map((l) => ({ ...l, timeMs: l.timeMs - offsetMs }))
     .sort((a, b) => a.timeMs - b.timeMs);
 }
+
+// Plain lyrics have no timing; timeMs is a placeholder so translation and the cache reuse LyricLine.
+// Blank lines (stanza breaks) and section labels like "[Chorus]" would render as lyric pairs.
+export function parsePlain(text: string): LyricLine[] {
+  return text
+    .split("\n")
+    .map((raw) => raw.trim())
+    .filter((line) => line !== "" && !/^\[[^\]]*\]$/.test(line))
+    .map((line) => ({ timeMs: 0, text: line }));
+}

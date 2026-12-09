@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, memo, useCallback } from "react";
+import { useEffect, useRef, useState, memo, useCallback, type CSSProperties } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { load } from "@tauri-apps/plugin-store";
 import { motion, AnimatePresence } from "motion/react";
@@ -6,7 +6,7 @@ import { fetchLyrics, type LyricsResult } from "./lyrics/fetchLyrics";
 import { type LyricLine } from "./lyrics/parseLrc";
 import { findCurrentLine } from "./lyrics/findCurrentLine";
 import { translateLines, type TranslationResult } from "./lyrics/translate";
-import { buildCacheKey, cacheGet, cacheSet } from "./lyrics/cache";
+import { buildCacheKey, cacheGet, cacheSet, type CachedEntry } from "./lyrics/cache";
 import { lyricWindowLayout } from "./lyrics/lyricWindowLayout";
 import { trackKey } from "./lyrics/trackKey";
 
@@ -64,6 +64,18 @@ function buildWindow(
   });
 }
 
+// Original small on top, translation below; English pass-through lines render once.
+function PairText({ text, translation }: { text: string; translation: string | null }) {
+  return (
+    <>
+      <span className="lyric-original">{text || "♪"}</span>
+      {text.trim() !== "" && translation !== null && !collapseEnglish(translation, text) && (
+        <span className="lyric-translation">{translation}</span>
+      )}
+    </>
+  );
+}
+
 const LyricStack = memo(function LyricStack({
   lines,
   currentIndex,
@@ -93,18 +105,36 @@ const LyricStack = memo(function LyricStack({
             exit={{ opacity: 0 }}
             transition={{ duration: 0.25, ease: "easeInOut" }}
           >
-            <span className="lyric-original">{slot.line.text || "♪"}</span>
-            {slot.line.text.trim() !== "" &&
-              slot.translation !== null &&
-              !collapseEnglish(slot.translation, slot.line.text) && (
-                <span className="lyric-translation">{slot.translation}</span>
-              )}
+            <PairText text={slot.line.text} translation={slot.translation} />
           </motion.div>
         )
       )}
     </AnimatePresence>
   );
 });
+
+// Unsynced lyrics: the whole list, scrolled by song progress with no current line.
+// top's % is of the area and translateY's % is of the list, so the net offset is
+// -progress × (listHeight - areaHeight) with no measuring; see .plain-list.
+function PlainLyricList({
+  lines,
+  perLine,
+  progress,
+}: {
+  lines: LyricLine[];
+  perLine: (string | null)[] | null;
+  progress: number;
+}) {
+  return (
+    <div className="plain-list" style={{ "--p": progress } as CSSProperties}>
+      {lines.map((line, i) => (
+        <div key={i} className="lyric-line">
+          <PairText text={line.text} translation={perLine ? (perLine[i] ?? null) : null} />
+        </div>
+      ))}
+    </div>
+  );
+}
 
 export function LyricPanel() {
   const [playback, setPlayback] = useState<Playback | undefined>(undefined);
@@ -210,7 +240,7 @@ export function LyricPanel() {
         const cached = await cacheGet(ckey);
         if (superseded()) return;
         if (cached) {
-          setLyrics({ status: "synced", lines: cached.lines });
+          setLyrics({ status: cached.plain ? "plain" : "synced", lines: cached.lines });
           setTranslationResult({ kind: "translated", perLine: cached.perLine });
           return;
         }
@@ -224,13 +254,18 @@ export function LyricPanel() {
         if (superseded()) return;
         setLyrics(result);
 
-        if (result.status !== "synced") return;
+        if (result.status !== "synced" && result.status !== "plain") return;
 
         const t = await translateLines(result.lines);
         if (superseded()) return;
         if (t.kind !== "failed") {
           setTranslationResult(t);
-          await cacheSet(ckey, { lines: result.lines, perLine: t.perLine });
+          // An empty result would be served from the cache forever.
+          if (result.lines.length > 0) {
+            const entry: CachedEntry = { lines: result.lines, perLine: t.perLine };
+            if (result.status === "plain") entry.plain = true;
+            await cacheSet(ckey, entry);
+          }
         }
       } catch {
         if (superseded()) return;
@@ -306,6 +341,13 @@ export function LyricPanel() {
     }
     const perLine =
       translationResult?.kind === "translated" ? translationResult.perLine : null;
+    if (lyrics.status === "plain") {
+      return (
+        <div className="lyric-area lyric-area--plain">
+          <PlainLyricList lines={lyrics.lines} perLine={perLine} progress={progress} />
+        </div>
+      );
+    }
     return (
       <div className="lyric-area" ref={lyricAreaCallbackRef}>
         <LyricStack lines={lyrics.lines} currentIndex={currentIndex} perLine={perLine} lineCount={lineCount} />
@@ -335,6 +377,9 @@ export function LyricPanel() {
               <p className="track-meta">
                 {playback.track} · {playback.artist}
               </p>
+              {lyrics !== null && lyrics !== "fetching" && lyrics.status === "plain" && (
+                <span className="unsynced-badge">Unsynced</span>
+              )}
             </div>
             <div className="progress-bar">
               <div className="progress-fill" style={{ width: `${progress * 100}%` }} />

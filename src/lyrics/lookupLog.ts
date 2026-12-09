@@ -1,5 +1,5 @@
 import { getDb } from "./cache";
-import type { LookupReason, RejectedBy } from "./classify";
+import type { LookupReason, PlainRejectedBy, RejectedBy } from "./classify";
 
 export interface CandidateSummary {
   trackName?: string;
@@ -8,6 +8,7 @@ export interface CandidateSummary {
   hasSynced: boolean;
   hasPlain: boolean;
   rejectedBy: RejectedBy;
+  plainRejectedBy: PlainRejectedBy;
 }
 
 export interface LookupDetail {

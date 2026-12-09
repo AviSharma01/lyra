@@ -1,4 +1,5 @@
 import { normalizeName } from "./normalize";
+import { parsePlain } from "./parseLrc";
 
 export interface LrclibEntry {
   trackName?: string;
@@ -11,12 +12,28 @@ export interface LrclibEntry {
 
 export type RejectedBy = "no_synced" | "duration" | "title" | null;
 
-export type ExactReason =
-  "exact_synced" | "exact_instrumental" | "exact_plain_only" | "exact_empty";
+export type PlainRejectedBy = "no_plain" | "duration" | "title" | null;
+
+export type ExactReason = "exact_synced" | "exact_instrumental" | "exact_empty";
 
 export type SearchReason = "search_matched" | "search_empty" | "gate_rejected";
 
-export type LookupReason = ExactReason | SearchReason | "http_error" | "threw";
+export type PlainReason = "plain_exact" | "plain_search";
+
+export type LookupReason =
+  ExactReason | SearchReason | PlainReason | "instrumental_overridden" | "http_error" | "threw";
+
+// The gate's title and duration rules, shared by the synced and plain gates so they can't drift.
+function matchRejection(
+  entry: LrclibEntry,
+  normalizedTrack: string,
+  durationSecs: number,
+): "duration" | "title" | null {
+  if (!entry.trackName) return "title";
+  if (Math.abs((entry.duration ?? 0) - durationSecs) > 2) return "duration";
+  if (normalizeName(entry.trackName) !== normalizedTrack) return "title";
+  return null;
+}
 
 // This is the search gate itself: a candidate is accepted iff this returns null.
 // A missing trackName counts as a title failure (not a match, not a throw).
@@ -27,17 +44,19 @@ export function rejectedBy(
 ): RejectedBy {
   if (!entry.trackName) return "title";
   if (!entry.syncedLyrics) return "no_synced";
-  if (Math.abs((entry.duration ?? 0) - durationSecs) > 2) return "duration";
-  if (normalizeName(entry.trackName) !== normalizedTrack) return "title";
-  return null;
+  return matchRejection(entry, normalizedTrack, durationSecs);
 }
 
-// Same precedence as evaluate(): instrumental wins over synced.
-export function exactReason(entry: LrclibEntry): ExactReason {
-  if (entry.instrumental) return "exact_instrumental";
-  if (entry.syncedLyrics) return "exact_synced";
-  if (entry.plainLyrics) return "exact_plain_only";
-  return "exact_empty";
+// The same gate with only the synced requirement swapped for plain lyrics.
+// Text that parses to no lines (only labels like "[Instrumental]", or whitespace) is not plain.
+export function plainRejectedBy(
+  entry: LrclibEntry,
+  normalizedTrack: string,
+  durationSecs: number,
+): PlainRejectedBy {
+  if (!entry.trackName) return "title";
+  if (!entry.plainLyrics || parsePlain(entry.plainLyrics).length === 0) return "no_plain";
+  return matchRejection(entry, normalizedTrack, durationSecs);
 }
 
 export function searchReason(rejections: RejectedBy[]): SearchReason {
