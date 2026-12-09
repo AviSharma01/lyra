@@ -6,7 +6,7 @@ export { buildCacheKey };
 
 // Bump when the translation pipeline changes enough that older entries should be redone.
 // Entries written before versions existed read as 1.
-export const TRANSLATION_VERSION = 2;
+export const TRANSLATION_VERSION = 3;
 
 export interface CachedEntry {
   lines: LyricLine[];

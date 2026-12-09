@@ -42,7 +42,7 @@ export function parseNumberedResponse(content: string): Map<number, string> {
 }
 
 const OLLAMA_URL = "http://localhost:11434/api/chat";
-const OLLAMA_MODEL = "qwen2.5:7b";
+const OLLAMA_MODEL = "gemma4:12b";
 // Clearly English lines are never numbered. The exact-reproduction rule is for the short
 // all-English lines that are still sent: an unchanged answer is how checkChunk recognizes
 // them as English, so they render once. A rephrase ("wanna" → "want to") would show twice.
@@ -108,6 +108,8 @@ async function ollamaChat({ system, user }: ModelPrompt, signal?: AbortSignal): 
         { role: "user", content: user },
       ],
       stream: false,
+      // Gemma 4 can think; reasoning only adds latency here and must not reach the parser.
+      think: false,
     }),
     signal,
   });

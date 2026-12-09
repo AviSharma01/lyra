@@ -249,6 +249,58 @@ describe("checkChunk", () => {
     expect(r.shifted).toBe(1);
   });
 
+  it("accepts an unchanged mostly-English line that was sent as English, not a failure", () => {
+    const english = "Rolling down the highway, feeling alive (skrrt)";
+    const p = planTranslation(lines("geudae nae mam", english));
+    const item = p.items.find((i) => i.text === english)!;
+    expect(item.cls).toBe("translate");
+    const r = checkChunk(
+      p.items,
+      new Map([
+        [1, "T:1"],
+        [item.id, english],
+      ]),
+      p,
+    );
+    expect(r.failed).toEqual([]);
+    expect(r.translations.has(item.id)).toBe(false);
+  });
+
+  it("still fails an unchanged romanized line whose known words are collision words", () => {
+    const p = planTranslation(lines("geudae nae mam", "Main tera hero"));
+    const item = p.items.find((i) => i.text === "Main tera hero")!;
+    expect(item.cls).toBe("translate");
+    const r = checkChunk(
+      p.items,
+      new Map([
+        [1, "T:1"],
+        [item.id, "Main tera hero"],
+      ]),
+      p,
+    );
+    expect(r.failed).toEqual([item.id]);
+  });
+
+  it("flags a paraphrase of the neighbouring English line as shifted", () => {
+    const [beforeEnglish] = ids(["nunmuri nalyeo"]);
+    const paraphrase = "I keep waiting for you";
+    const score = similarity(paraphrase, "I keep waiting for the rain");
+    expect(score).toBeGreaterThan(0.5);
+    expect(score).toBeLessThan(0.8);
+    const r = checkChunk(
+      plan.items,
+      new Map([
+        [1, "T:1"],
+        [beforeEnglish, paraphrase],
+        [3, "T:3"],
+        [4, "T:4"],
+      ]),
+      plan,
+    );
+    expect(r.failed).toEqual([beforeEnglish]);
+    expect(r.shifted).toBe(1);
+  });
+
   it("ignores ids that were not requested", () => {
     const r = checkChunk(
       plan.items.slice(0, 1),

@@ -165,6 +165,19 @@ export function classifyLine(text: string): LineClass {
   return known === tokens.length ? "short-english" : "translate";
 }
 
+// For the response check: a sent line the model returned unchanged is English (shown once)
+// when it is Latin script and at least two thirds known words, like "Under pressure, body
+// sweating, can you focus? (Yah)". Collision words don't count, so a romanized line built from
+// them still fails as untranslated.
+export function isMostlyEnglish(text: string): boolean {
+  if (NON_LATIN_LETTER.test(text)) return false;
+  const tokens = lineTokens(text);
+  const known = tokens.filter(
+    (t) => !COLLISION_WORDS.has(t) && (isVocable(t) || isEnglishWord(t)),
+  ).length;
+  return tokens.length > 0 && known * 3 >= tokens.length * 2;
+}
+
 export function hasCollisionWord(text: string): boolean {
   return lineTokens(text).some((t) => COLLISION_WORDS.has(t));
 }

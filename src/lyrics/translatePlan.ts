@@ -2,6 +2,7 @@ import { type LyricLine } from "./parseLrc";
 import {
   classifyLine,
   hasCollisionWord,
+  isMostlyEnglish,
   lineTokens,
   type LineClass,
 } from "./lineClass";
@@ -27,6 +28,9 @@ export interface TranslationPlan {
 const FOREIGN_SONG_SHARE = 0.25;
 const CHUNK_TARGET = 12;
 const NEAR_IDENTICAL = 0.8;
+// Lower than NEAR_IDENTICAL because a drifted answer is often a paraphrase of the neighbour,
+// not a copy: the Phase 12b eval found real shifts at 0.56-0.75 and no false alarms above 0.5.
+const SHIFT_SIMILARITY = 0.5;
 
 const dedupeKey = (text: string) =>
   text.trim().replace(/\s+/g, " ").toLowerCase();
@@ -136,15 +140,17 @@ export function checkChunk(
       continue;
     }
     if (similarity(answer, item.text) >= NEAR_IDENTICAL) {
-      // A short all-English line coming back unchanged is the model confirming it's
-      // English: it shows once. Anything else unchanged is untranslated.
-      if (item.cls === "translate") failed.push(item.id);
+      // A line coming back unchanged is the model confirming it's English, so it shows once:
+      // short all-English lines, and sent lines that are mostly English words anyway.
+      // Anything else unchanged is untranslated.
+      if (item.cls === "translate" && !isMostlyEnglish(item.text))
+        failed.push(item.id);
       continue;
     }
     // Typical drift: the answer is a neighbouring line, often the English one, verbatim.
     if (
       (plan.neighbours.get(item.id) ?? []).some(
-        (n) => similarity(answer, n) >= NEAR_IDENTICAL,
+        (n) => similarity(answer, n) >= SHIFT_SIMILARITY,
       )
     ) {
       failed.push(item.id);

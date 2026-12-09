@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { classifyLine, hasCollisionWord } from "./lineClass";
+import { classifyLine, hasCollisionWord, isMostlyEnglish } from "./lineClass";
 
 describe("classifyLine: clearly English is skipped", () => {
   it.each([
@@ -74,5 +74,24 @@ describe("hasCollisionWord", () => {
   it("finds romanization collision words", () => {
     expect(hasCollisionWord("Sun mere hum sang")).toBe(true);
     expect(hasCollisionWord("I walk alone tonight")).toBe(false);
+  });
+});
+
+describe("isMostlyEnglish", () => {
+  it.each([
+    "Rolling down the highway, feeling alive (skrrt)",
+    "One glance and I'm falling (brrr)",
+    "Hey, hey, hey, lovesick",
+  ])("%s is English enough to show once", (line) => {
+    expect(isMostlyEnglish(line)).toBe(true);
+  });
+
+  it.each([
+    "Chalo aaj bazaar chalein",
+    "saranghae neol bogo sipeo",
+    "Main tera hero", // collision words don't count as known
+    "아파도 It's true", // not Latin script
+  ])("%s is not", (line) => {
+    expect(isMostlyEnglish(line)).toBe(false);
   });
 });

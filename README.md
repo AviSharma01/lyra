@@ -39,9 +39,9 @@ no API keys, no analytics, and no cloud translation.
  
 - macOS (Apple Silicon or Intel).
 - The Spotify desktop app.
-- [Ollama](https://ollama.com) running locally with a translation-capable model
-  (developed against `qwen2.5:7b`; a larger model improves quality, especially for romanized
-  lyrics).
+- [Ollama](https://ollama.com) running locally with `gemma4:12b` (`ollama pull gemma4:12b`,
+  about 8 GB). It was picked in a side-by-side evaluation against Qwen 2.5/3.5 and Aya Expanse
+  because it handles romanized Korean, Hindi, and mixed-language lyrics far better.
 ## Building
  
 Lyra is shared as source and is not distributed as a prebuilt app. To run it, build it yourself:
