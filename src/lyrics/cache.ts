@@ -9,7 +9,11 @@ export interface CachedEntry {
   perLine: (string | null)[];
   // Written only for plain (unsynced) entries, so every row without it, old or new, is synced.
   plain?: boolean;
+  // Manual "No lyrics for this song" override: shown as instrumental, never looked up.
+  instrumental?: boolean;
 }
+
+export const noLyricsEntry = (): CachedEntry => ({ lines: [], perLine: [], instrumental: true });
 
 interface CacheRow {
   data: string;
@@ -38,6 +42,7 @@ export async function cacheGet(key: string): Promise<CachedEntry | null> {
       lines: raw.lines as LyricLine[],
       perLine: raw.perLine as (string | null)[],
       plain: raw.plain === true,
+      instrumental: raw.instrumental === true,
     };
   } catch (err) {
     if (import.meta.env.DEV) console.log("[cache] get error:", err);
@@ -54,5 +59,14 @@ export async function cacheSet(key: string, entry: CachedEntry): Promise<void> {
     );
   } catch (err) {
     if (import.meta.env.DEV) console.log("[cache] set error:", err);
+  }
+}
+
+export async function cacheDelete(key: string): Promise<void> {
+  try {
+    const conn = await getDb();
+    await conn.execute("DELETE FROM cached_lyrics WHERE key = ?", [key]);
+  } catch (err) {
+    if (import.meta.env.DEV) console.log("[cache] delete error:", err);
   }
 }

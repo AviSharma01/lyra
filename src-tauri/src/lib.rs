@@ -179,6 +179,29 @@ fn start_poll<R: tauri::Runtime>(
     });
 }
 
+// Per-song tray items. The frontend owns the cache and lyrics, so it decides their state.
+struct SongMenu {
+    toggle: MenuItem<tauri::Wry>,
+    retranslate: MenuItem<tauri::Wry>,
+}
+
+#[tauri::command]
+fn set_song_menu(
+    menu: tauri::State<SongMenu>,
+    overridden: bool,
+    toggle_enabled: bool,
+    retranslate_enabled: bool,
+) {
+    let label = if overridden {
+        "Show lyrics for this song"
+    } else {
+        "No lyrics for this song"
+    };
+    let _ = menu.toggle.set_text(label);
+    let _ = menu.toggle.set_enabled(toggle_enabled);
+    let _ = menu.retranslate.set_enabled(retranslate_enabled);
+}
+
 #[tauri::command]
 fn get_playback() -> Option<spotify::SpotifyState> {
     #[cfg(target_os = "macos")]
@@ -262,12 +285,41 @@ pub fn run() {
             let now_playing =
                 MenuItem::with_id(app, "now_playing", "—", false, None::<&str>)?;
             let separator = PredefinedMenuItem::separator(app)?;
+            // Disabled until the frontend reports a song it can act on.
+            let song_toggle = MenuItem::with_id(
+                app,
+                "song_lyrics_toggle",
+                "No lyrics for this song",
+                false,
+                None::<&str>,
+            )?;
+            let song_retranslate = MenuItem::with_id(
+                app,
+                "song_retranslate",
+                "Re-translate this song",
+                false,
+                None::<&str>,
+            )?;
+            app.manage(SongMenu {
+                toggle: song_toggle.clone(),
+                retranslate: song_retranslate.clone(),
+            });
+            let song_separator = PredefinedMenuItem::separator(app)?;
             let show_hide =
                 MenuItem::with_id(app, "show_hide", "Show/Hide", true, None::<&str>)?;
             let quit = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
             let menu = Menu::with_items(
                 app,
-                &[&now_playing, &separator, &show_hide, &theme_menu, &quit],
+                &[
+                    &now_playing,
+                    &separator,
+                    &song_toggle,
+                    &song_retranslate,
+                    &song_separator,
+                    &show_hide,
+                    &theme_menu,
+                    &quit,
+                ],
             )?;
 
             // Without a build-time Client ID the app behaves exactly as before Phase 8.
@@ -339,6 +391,12 @@ pub fn run() {
                             disconnect_spotify(m);
                         }
                     }
+                    "song_lyrics_toggle" => {
+                        app.emit("toggle-song-lyrics", ()).ok();
+                    }
+                    "song_retranslate" => {
+                        app.emit("retranslate-song", ()).ok();
+                    }
                     "quit" => app.exit(0),
                     _ => {}
                 })
@@ -386,7 +444,7 @@ pub fn run() {
 
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![get_playback])
+        .invoke_handler(tauri::generate_handler![get_playback, set_song_menu])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
 }

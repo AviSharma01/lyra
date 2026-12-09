@@ -241,19 +241,15 @@ body,
   position: relative;
 }
 
-/* Scrolls by --p (song progress, 0–1). top's % is of the area and translateY's % is of the
-   list, so the net offset is -p × (listHeight - areaHeight): top at 0, bottom at 1.
-   min-height keeps a short list from drifting down. */
+/* Moved only by the transform PlainLyricList writes each frame; no transition, since the
+   frame loop already moves it smoothly. min-height keeps a short list from drifting down. */
 .plain-list {
   position: absolute;
   left: 28px;
   right: 28px;
-  top: calc(var(--p) * 100%);
+  top: 0;
   min-height: 100%;
-  transform: translateY(calc(var(--p) * -100%));
-  transition:
-    top 0.1s linear,
-    transform 0.1s linear;
+  will-change: transform;
   display: flex;
   flex-direction: column;
   gap: 20px; /* same between-pair gap as the synced view */

@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState, memo, useCallback, type CSSProperties } from "react";
+import { useEffect, useRef, useState, memo, useCallback, type RefObject } from "react";
+import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { load } from "@tauri-apps/plugin-store";
 import { motion, AnimatePresence } from "motion/react";
@@ -6,10 +7,25 @@ import { fetchLyrics, type LyricsResult } from "./lyrics/fetchLyrics";
 import { type LyricLine } from "./lyrics/parseLrc";
 import { findCurrentLine } from "./lyrics/findCurrentLine";
 import { translateLines, type TranslationResult } from "./lyrics/translate";
-import { buildCacheKey, cacheGet, cacheSet, type CachedEntry } from "./lyrics/cache";
+import {
+  buildCacheKey,
+  cacheDelete,
+  cacheGet,
+  cacheSet,
+  noLyricsEntry,
+  type CachedEntry,
+} from "./lyrics/cache";
 import { lyricWindowLayout } from "./lyrics/lyricWindowLayout";
 import { trackKey } from "./lyrics/trackKey";
 import { retryDelay } from "./lyrics/retryPolicy";
+import {
+  NO_SCROLL,
+  applyScroll,
+  displayProgress,
+  resumeAuto,
+  type PlainScroll,
+} from "./lyrics/plainScroll";
+import { smoothPosition } from "./lyrics/smoothPosition";
 
 interface SpotifyState {
   track: string;
@@ -22,6 +38,13 @@ interface SpotifyState {
 }
 
 type Playback = SpotifyState | null;
+
+// Last poll's position and when it arrived; interpolated from between polls.
+interface PlaybackTick {
+  positionMs: number;
+  timestamp: number;
+  playing: boolean;
+}
 
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
@@ -116,28 +139,100 @@ const LyricStack = memo(function LyricStack({
   );
 });
 
+const SCROLL_RESUME_MS = 1500;
+
 // Unsynced lyrics: the whole list, scrolled by song progress with no current line.
-// top's % is of the area and translateY's % is of the list, so the net offset is
-// -progress × (listHeight - areaHeight) with no measuring; see .plain-list.
-function PlainLyricList({
+// One animation-frame loop writes the transform from refs, so neither playback ticks nor
+// wheel input re-render the lines or trigger layout. Wheel/trackpad input nudges it (see
+// plainScroll.ts) and auto-scroll pauses meanwhile.
+const PlainLyricList = memo(function PlainLyricList({
   lines,
   perLine,
-  progress,
+  songKey,
+  durationMs,
+  tickRef,
 }: {
   lines: LyricLine[];
   perLine: (string | null)[] | null;
-  progress: number;
+  songKey: string;
+  durationMs: number;
+  tickRef: RefObject<PlaybackTick | null>;
 }) {
+  const areaRef = useRef<HTMLDivElement>(null);
+  const listRef = useRef<HTMLDivElement>(null);
+  const scrollRef = useRef<PlainScroll>(NO_SCROLL);
+  // The resume timer fires long after the wheel event, so it needs the progress of then.
+  const progressRef = useRef(0);
+  // How far the list can travel; measured on resize, not per frame.
+  const rangeRef = useRef(0);
+  const resumeTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+
+  useEffect(() => () => clearTimeout(resumeTimerRef.current), []);
+
+  useEffect(() => {
+    const area = areaRef.current;
+    const list = listRef.current;
+    if (!area || !list) return;
+    const observer = new ResizeObserver(() => {
+      rangeRef.current = Math.max(0, list.offsetHeight - area.clientHeight);
+    });
+    observer.observe(area);
+    observer.observe(list);
+    return () => observer.disconnect();
+  }, []);
+
+  useEffect(() => {
+    let frame = 0;
+    let lastFrame = performance.now();
+    let shownMs: number | null = null;
+    const step = (now: number) => {
+      const tick = tickRef.current;
+      if (tick) {
+        const targetMs = tick.positionMs + (tick.playing ? Date.now() - tick.timestamp : 0);
+        const ms: number =
+          shownMs === null
+            ? targetMs
+            : smoothPosition(shownMs, targetMs, now - lastFrame, tick.playing);
+        shownMs = ms;
+        const auto = durationMs > 0 ? Math.min(ms / durationMs, 1) : 0;
+        progressRef.current = auto;
+        const y = displayProgress(scrollRef.current, songKey, auto) * rangeRef.current;
+        if (listRef.current) listRef.current.style.transform = `translate3d(0, ${-y}px, 0)`;
+      }
+      lastFrame = now;
+      frame = requestAnimationFrame(step);
+    };
+    frame = requestAnimationFrame(step);
+    return () => cancelAnimationFrame(frame);
+  }, [tickRef, songKey, durationMs]);
+
+  // Only updates the ref; the next frame draws it, with no transition.
+  function handleWheel(deltaY: number) {
+    const range = rangeRef.current;
+    if (range <= 0) return;
+    scrollRef.current = applyScroll(scrollRef.current, songKey, progressRef.current, deltaY / range);
+    clearTimeout(resumeTimerRef.current);
+    resumeTimerRef.current = setTimeout(() => {
+      scrollRef.current = resumeAuto(scrollRef.current, progressRef.current);
+    }, SCROLL_RESUME_MS);
+  }
+
   return (
-    <div className="plain-list" style={{ "--p": progress } as CSSProperties}>
-      {lines.map((line, i) => (
-        <div key={i} className="lyric-line">
-          <PairText text={line.text} translation={perLine ? (perLine[i] ?? null) : null} />
-        </div>
-      ))}
+    <div
+      className="lyric-area lyric-area--plain"
+      ref={areaRef}
+      onWheel={(e) => handleWheel(e.deltaY)}
+    >
+      <div ref={listRef} className="plain-list">
+        {lines.map((line, i) => (
+          <div key={i} className="lyric-line">
+            <PairText text={line.text} translation={perLine ? (perLine[i] ?? null) : null} />
+          </div>
+        ))}
+      </div>
     </div>
   );
-}
+});
 
 export function LyricPanel() {
   const [playback, setPlayback] = useState<Playback | undefined>(undefined);
@@ -148,6 +243,9 @@ export function LyricPanel() {
   // Integer line count; only updates when the count changes (not every resize pixel).
   const [lineCount, setLineCount] = useState(5);
   const [theme, setTheme] = useState<"minimal" | "immersive">("minimal");
+  // The current song shows the manual "No lyrics for this song" override.
+  const [songOverride, setSongOverride] = useState(false);
+  const [retranslating, setRetranslating] = useState(false);
 
   // Restore saved theme. Window starts hidden so the async read completes before first show.
   useEffect(() => {
@@ -169,7 +267,7 @@ export function LyricPanel() {
     return () => { promise.then((u) => u()); };
   }, []);
 
-  const tickRef = useRef<{ positionMs: number; timestamp: number; playing: boolean } | null>(null);
+  const tickRef = useRef<PlaybackTick | null>(null);
   const fetchedKeyRef = useRef<string | null>(null);
   const lookupIdRef = useRef(0);
   const linesRef = useRef<LyricLine[]>([]);
@@ -215,6 +313,75 @@ export function LyricPanel() {
     return () => clearInterval(id);
   }, []);
 
+  // Eager part of a lookup: claims the key and a fresh id, which supersedes whatever the
+  // previous lookup, translation or re-translate still has in flight.
+  const beginLookup = useCallback((p: SpotifyState): number => {
+    fetchedKeyRef.current = trackKey(p);
+    setLyrics("fetching");
+    setTranslationResult(null);
+    setSongOverride(false);
+    setRetranslating(false);
+    return ++lookupIdRef.current;
+  }, []);
+
+  const lookUp = useCallback(async (playback: SpotifyState, lookupId: number) => {
+    // Clearing the timer can't cancel a lookup whose timer has already fired, so after
+    // each await drop the result if the track (or its corrected duration) has moved on.
+    // That includes the cache write: the cache key omits duration, so a stale result
+    // could be served for the corrected key. An id rather than the key, so that A→B→A
+    // also stops the first play's retries instead of running two loops for A.
+    const superseded = () => lookupIdRef.current !== lookupId;
+
+    try {
+      const ckey = buildCacheKey(playback.track, playback.artist);
+      const cached = await cacheGet(ckey);
+      if (superseded()) return;
+      if (cached?.instrumental) {
+        setLyrics({ status: "instrumental" });
+        setSongOverride(true);
+        return;
+      }
+      if (cached) {
+        setLyrics({ status: cached.plain ? "plain" : "synced", lines: cached.lines });
+        setTranslationResult({ kind: "translated", perLine: cached.perLine });
+        return;
+      }
+
+      const lookup = () =>
+        fetchLyrics(playback.track, playback.artist, playback.album, playback.duration_ms);
+      // Retries the whole lookup here, not inside the request, so superseded() ends them.
+      let result = await lookup();
+      if (superseded()) return;
+      for (let retries = 0; result.status === "failed" && result.retryable; retries++) {
+        const delay = retryDelay(retries, result.retryAfterMs);
+        if (delay === null) break;
+        setLyrics("retrying");
+        await sleep(delay);
+        if (superseded()) return;
+        result = await lookup();
+        if (superseded()) return;
+      }
+      setLyrics(result);
+
+      if (result.status !== "synced" && result.status !== "plain") return;
+
+      const t = await translateLines(result.lines);
+      if (superseded()) return;
+      if (t.kind !== "failed") {
+        setTranslationResult(t);
+        // An empty result would be served from the cache forever.
+        if (result.lines.length > 0) {
+          const entry: CachedEntry = { lines: result.lines, perLine: t.perLine };
+          if (result.status === "plain") entry.plain = true;
+          await cacheSet(ckey, entry);
+        }
+      }
+    } catch {
+      if (superseded()) return;
+      setLyrics({ status: "failed", retryable: false });
+    }
+  }, []);
+
   // Fetch lyrics when track identity changes, debounced 400ms to absorb rapid skips.
   // fetchedKeyRef is set eagerly (before the timer) so that A→B→A within 400ms
   // works: cancelling B's timer leaves ref="B", A's guard fails, A re-fetches correctly
@@ -225,69 +392,90 @@ export function LyricPanel() {
       lookupIdRef.current++;
       setLyrics(null);
       setTranslationResult(null);
+      setSongOverride(false);
+      setRetranslating(false);
       return;
     }
-    const key = trackKey(playback);
-    if (key === fetchedKeyRef.current) return;
-    fetchedKeyRef.current = key;
-    const lookupId = ++lookupIdRef.current;
-    setLyrics("fetching");
-    setTranslationResult(null);
-
-    // Clearing the timer can't cancel a lookup whose timer has already fired, so after
-    // each await drop the result if the track (or its corrected duration) has moved on.
-    // That includes the cache write: the cache key omits duration, so a stale result
-    // could be served for the corrected key. An id rather than the key, so that A→B→A
-    // also stops the first play's retries instead of running two loops for A.
-    const superseded = () => lookupIdRef.current !== lookupId;
-
-    const timer = setTimeout(async () => {
-      try {
-        const ckey = buildCacheKey(playback.track, playback.artist);
-        const cached = await cacheGet(ckey);
-        if (superseded()) return;
-        if (cached) {
-          setLyrics({ status: cached.plain ? "plain" : "synced", lines: cached.lines });
-          setTranslationResult({ kind: "translated", perLine: cached.perLine });
-          return;
-        }
-
-        const lookup = () =>
-          fetchLyrics(playback.track, playback.artist, playback.album, playback.duration_ms);
-        // Retries the whole lookup here, not inside the request, so superseded() ends them.
-        let result = await lookup();
-        if (superseded()) return;
-        for (let retries = 0; result.status === "failed" && result.retryable; retries++) {
-          const delay = retryDelay(retries, result.retryAfterMs);
-          if (delay === null) break;
-          setLyrics("retrying");
-          await sleep(delay);
-          if (superseded()) return;
-          result = await lookup();
-          if (superseded()) return;
-        }
-        setLyrics(result);
-
-        if (result.status !== "synced" && result.status !== "plain") return;
-
-        const t = await translateLines(result.lines);
-        if (superseded()) return;
-        if (t.kind !== "failed") {
-          setTranslationResult(t);
-          // An empty result would be served from the cache forever.
-          if (result.lines.length > 0) {
-            const entry: CachedEntry = { lines: result.lines, perLine: t.perLine };
-            if (result.status === "plain") entry.plain = true;
-            await cacheSet(ckey, entry);
-          }
-        }
-      } catch {
-        if (superseded()) return;
-        setLyrics({ status: "failed", retryable: false });
-      }
-    }, 400);
+    if (trackKey(playback) === fetchedKeyRef.current) return;
+    const lookupId = beginLookup(playback);
+    const timer = setTimeout(() => lookUp(playback, lookupId), 400);
     return () => clearTimeout(timer);
-  }, [playback]);
+  }, [playback, beginLookup, lookUp]);
+
+  // Tray "No lyrics / Show lyrics for this song", for the track the panel is showing.
+  async function toggleSongLyrics() {
+    if (!playback) return;
+    const ckey = buildCacheKey(playback.track, playback.artist);
+    if (songOverride) {
+      const lookupId = beginLookup(playback);
+      await cacheDelete(ckey);
+      if (lookupIdRef.current !== lookupId) return;
+      // Not debounced: a poll landing within 400ms would clear the timer and leave "Fetching".
+      await lookUp(playback, lookupId);
+      return;
+    }
+    // A fresh id stops an in-flight lookup or translation from overwriting the override.
+    lookupIdRef.current++;
+    setLyrics({ status: "instrumental" });
+    setTranslationResult(null);
+    setSongOverride(true);
+    setRetranslating(false);
+    await cacheSet(ckey, noLyricsEntry());
+  }
+
+  // Tray "Re-translate this song": the cache entry is replaced only on success.
+  async function retranslateSong() {
+    if (!playback || retranslating) return;
+    if (lyrics === null || lyrics === "fetching" || lyrics === "retrying") return;
+    if (lyrics.status !== "synced" && lyrics.status !== "plain") return;
+    const { status, lines } = lyrics;
+    const ckey = buildCacheKey(playback.track, playback.artist);
+    // Also supersedes the first translation if it is still running; a track change
+    // supersedes this one, so its result never lands on another song.
+    const id = ++lookupIdRef.current;
+    setRetranslating(true);
+    const t = await translateLines(lines);
+    if (lookupIdRef.current !== id) return;
+    setRetranslating(false);
+    if (t.kind === "failed") return;
+    setTranslationResult(t);
+    const entry: CachedEntry = { lines, perLine: t.perLine };
+    if (status === "plain") entry.plain = true;
+    await cacheSet(ckey, entry);
+  }
+
+  // The listeners are registered once, so they call through a ref to this render's handlers.
+  const trayActionsRef = useRef({ toggleSongLyrics, retranslateSong });
+  useEffect(() => {
+    trayActionsRef.current = { toggleSongLyrics, retranslateSong };
+  });
+  useEffect(() => {
+    const toggle = listen("toggle-song-lyrics", () => trayActionsRef.current.toggleSongLyrics());
+    const retranslate = listen("retranslate-song", () => trayActionsRef.current.retranslateSong());
+    return () => {
+      toggle.then((u) => u());
+      retranslate.then((u) => u());
+    };
+  }, []);
+
+  const shownLines =
+    lyrics !== null &&
+    lyrics !== "fetching" &&
+    lyrics !== "retrying" &&
+    (lyrics.status === "synced" || lyrics.status === "plain")
+      ? lyrics.lines
+      : null;
+  const toggleEnabled = playback != null;
+  const retranslateEnabled = shownLines !== null && shownLines.length > 0 && !retranslating;
+
+  // Only enabled/label state goes to Rust; the tray owns the wording.
+  useEffect(() => {
+    invoke("set_song_menu", { overridden: songOverride, toggleEnabled, retranslateEnabled }).catch(
+      (err: unknown) => {
+        if (import.meta.env.DEV) console.log("[tray] set_song_menu error:", err);
+      },
+    );
+  }, [songOverride, toggleEnabled, retranslateEnabled]);
 
   // Wire linesRef when synced lyrics arrive. Keyed on lyrics, not track change, because
   // lyrics resolve async — setting linesRef on track change would write stale empty lines.
@@ -358,9 +546,13 @@ export function LyricPanel() {
       translationResult?.kind === "translated" ? translationResult.perLine : null;
     if (lyrics.status === "plain") {
       return (
-        <div className="lyric-area lyric-area--plain">
-          <PlainLyricList lines={lyrics.lines} perLine={perLine} progress={progress} />
-        </div>
+        <PlainLyricList
+          lines={lyrics.lines}
+          perLine={perLine}
+          songKey={playback ? trackKey(playback) : ""}
+          durationMs={playback?.duration_ms ?? 0}
+          tickRef={tickRef}
+        />
       );
     }
     return (
