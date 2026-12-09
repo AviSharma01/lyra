@@ -9,6 +9,7 @@ import { translateLines, type TranslationResult } from "./lyrics/translate";
 import { buildCacheKey, cacheGet, cacheSet, type CachedEntry } from "./lyrics/cache";
 import { lyricWindowLayout } from "./lyrics/lyricWindowLayout";
 import { trackKey } from "./lyrics/trackKey";
+import { retryDelay } from "./lyrics/retryPolicy";
 
 interface SpotifyState {
   track: string;
@@ -21,6 +22,8 @@ interface SpotifyState {
 }
 
 type Playback = SpotifyState | null;
+
+const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
 // Nominal slot height in px: ~44px pair content + 20px between-pair gap + 8px buffer.
 const SLOT_HEIGHT = 72;
@@ -139,7 +142,7 @@ function PlainLyricList({
 export function LyricPanel() {
   const [playback, setPlayback] = useState<Playback | undefined>(undefined);
   const [displayPosition, setDisplayPosition] = useState(0);
-  const [lyrics, setLyrics] = useState<LyricsResult | "fetching" | null>(null);
+  const [lyrics, setLyrics] = useState<LyricsResult | "fetching" | "retrying" | null>(null);
   const [translationResult, setTranslationResult] = useState<TranslationResult | null>(null);
   const [currentIndex, setCurrentIndex] = useState(-1);
   // Integer line count; only updates when the count changes (not every resize pixel).
@@ -168,6 +171,7 @@ export function LyricPanel() {
 
   const tickRef = useRef<{ positionMs: number; timestamp: number; playing: boolean } | null>(null);
   const fetchedKeyRef = useRef<string | null>(null);
+  const lookupIdRef = useRef(0);
   const linesRef = useRef<LyricLine[]>([]);
   const lastIndexRef = useRef<number>(-1);
   const lineCountRef = useRef(5);
@@ -218,6 +222,7 @@ export function LyricPanel() {
   useEffect(() => {
     if (!playback) {
       fetchedKeyRef.current = null;
+      lookupIdRef.current++;
       setLyrics(null);
       setTranslationResult(null);
       return;
@@ -225,14 +230,16 @@ export function LyricPanel() {
     const key = trackKey(playback);
     if (key === fetchedKeyRef.current) return;
     fetchedKeyRef.current = key;
+    const lookupId = ++lookupIdRef.current;
     setLyrics("fetching");
     setTranslationResult(null);
 
     // Clearing the timer can't cancel a lookup whose timer has already fired, so after
     // each await drop the result if the track (or its corrected duration) has moved on.
     // That includes the cache write: the cache key omits duration, so a stale result
-    // could be served for the corrected key.
-    const superseded = () => fetchedKeyRef.current !== key;
+    // could be served for the corrected key. An id rather than the key, so that A→B→A
+    // also stops the first play's retries instead of running two loops for A.
+    const superseded = () => lookupIdRef.current !== lookupId;
 
     const timer = setTimeout(async () => {
       try {
@@ -245,13 +252,20 @@ export function LyricPanel() {
           return;
         }
 
-        const result = await fetchLyrics(
-          playback.track,
-          playback.artist,
-          playback.album,
-          playback.duration_ms,
-        );
+        const lookup = () =>
+          fetchLyrics(playback.track, playback.artist, playback.album, playback.duration_ms);
+        // Retries the whole lookup here, not inside the request, so superseded() ends them.
+        let result = await lookup();
         if (superseded()) return;
+        for (let retries = 0; result.status === "failed" && result.retryable; retries++) {
+          const delay = retryDelay(retries, result.retryAfterMs);
+          if (delay === null) break;
+          setLyrics("retrying");
+          await sleep(delay);
+          if (superseded()) return;
+          result = await lookup();
+          if (superseded()) return;
+        }
         setLyrics(result);
 
         if (result.status !== "synced" && result.status !== "plain") return;
@@ -269,7 +283,7 @@ export function LyricPanel() {
         }
       } catch {
         if (superseded()) return;
-        setLyrics({ status: "failed" });
+        setLyrics({ status: "failed", retryable: false });
       }
     }, 400);
     return () => clearTimeout(timer);
@@ -278,7 +292,7 @@ export function LyricPanel() {
   // Wire linesRef when synced lyrics arrive. Keyed on lyrics, not track change, because
   // lyrics resolve async — setting linesRef on track change would write stale empty lines.
   useEffect(() => {
-    if (lyrics !== null && lyrics !== "fetching" && lyrics.status === "synced") {
+    if (lyrics !== null && lyrics !== "fetching" && lyrics !== "retrying" && lyrics.status === "synced") {
       linesRef.current = lyrics.lines;
     } else {
       linesRef.current = [];
@@ -311,10 +325,11 @@ export function LyricPanel() {
       : 0;
 
   function renderLyricsArea() {
-    if (lyrics === null || lyrics === "fetching") {
+    if (lyrics === null || lyrics === "fetching" || lyrics === "retrying") {
       return (
         <div className="lyric-area lyric-area--status">
           {lyrics === "fetching" && <p className="lyric-status">Fetching lyrics…</p>}
+          {lyrics === "retrying" && <p className="lyric-status">Retrying lyrics…</p>}
         </div>
       );
     }
@@ -377,7 +392,7 @@ export function LyricPanel() {
               <p className="track-meta">
                 {playback.track} · {playback.artist}
               </p>
-              {lyrics !== null && lyrics !== "fetching" && lyrics.status === "plain" && (
+              {lyrics !== null && lyrics !== "fetching" && lyrics !== "retrying" && lyrics.status === "plain" && (
                 <span className="unsynced-badge">Unsynced</span>
               )}
             </div>
