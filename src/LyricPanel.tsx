@@ -6,14 +6,15 @@ import { motion, AnimatePresence } from "motion/react";
 import { fetchLyrics, type LyricsResult } from "./lyrics/fetchLyrics";
 import { type LyricLine } from "./lyrics/parseLrc";
 import { findCurrentLine } from "./lyrics/findCurrentLine";
-import { translateLines, type TranslationResult } from "./lyrics/translate";
+import { translateSong, type TranslationResult } from "./lyrics/translate";
 import {
   buildCacheKey,
   cacheDelete,
   cacheGet,
   cacheSet,
+  needsUpgrade,
   noLyricsEntry,
-  type CachedEntry,
+  translatedEntry,
 } from "./lyrics/cache";
 import { lyricWindowLayout } from "./lyrics/lyricWindowLayout";
 import { trackKey } from "./lyrics/trackKey";
@@ -270,6 +271,11 @@ export function LyricPanel() {
   const tickRef = useRef<PlaybackTick | null>(null);
   const fetchedKeyRef = useRef<string | null>(null);
   const lookupIdRef = useRef(0);
+  // Aborted wherever lookupIdRef moves on, so a superseded translation also stops its
+  // in-flight Ollama request instead of running ahead of the next song's.
+  const translationAbortRef = useRef<AbortController | null>(null);
+  // Cache keys whose background upgrade failed this session; not retried until relaunch.
+  const failedUpgradesRef = useRef(new Set<string>());
   const linesRef = useRef<LyricLine[]>([]);
   const lastIndexRef = useRef<number>(-1);
   const lineCountRef = useRef(5);
@@ -313,16 +319,28 @@ export function LyricPanel() {
     return () => clearInterval(id);
   }, []);
 
+  const cancelTranslation = useCallback(() => {
+    translationAbortRef.current?.abort();
+    translationAbortRef.current = null;
+  }, []);
+
+  const startTranslation = useCallback((): AbortSignal => {
+    cancelTranslation();
+    translationAbortRef.current = new AbortController();
+    return translationAbortRef.current.signal;
+  }, [cancelTranslation]);
+
   // Eager part of a lookup: claims the key and a fresh id, which supersedes whatever the
   // previous lookup, translation or re-translate still has in flight.
   const beginLookup = useCallback((p: SpotifyState): number => {
+    cancelTranslation();
     fetchedKeyRef.current = trackKey(p);
     setLyrics("fetching");
     setTranslationResult(null);
     setSongOverride(false);
     setRetranslating(false);
     return ++lookupIdRef.current;
-  }, []);
+  }, [cancelTranslation]);
 
   const lookUp = useCallback(async (playback: SpotifyState, lookupId: number) => {
     // Clearing the timer can't cancel a lookup whose timer has already fired, so after
@@ -344,6 +362,16 @@ export function LyricPanel() {
       if (cached) {
         setLyrics({ status: cached.plain ? "plain" : "synced", lines: cached.lines });
         setTranslationResult({ kind: "translated", perLine: cached.perLine });
+        if (!needsUpgrade(cached) || failedUpgradesRef.current.has(ckey)) return;
+        // Quiet upgrade: the old translation stays until the new one is complete and good.
+        const t = await translateSong(cached.lines, { signal: startTranslation() });
+        if (superseded()) return;
+        if (t.kind === "failed" || !t.cacheable) {
+          failedUpgradesRef.current.add(ckey);
+          return;
+        }
+        setTranslationResult(t);
+        await cacheSet(ckey, translatedEntry(cached.lines, t.perLine, cached.plain === true));
         return;
       }
 
@@ -365,22 +393,26 @@ export function LyricPanel() {
 
       if (result.status !== "synced" && result.status !== "plain") return;
 
-      const t = await translateLines(result.lines);
+      const t = await translateSong(result.lines, {
+        signal: startTranslation(),
+        // Each chunk shows as soon as it is checked.
+        onChunk: (perLine) => {
+          if (!superseded()) setTranslationResult({ kind: "translated", perLine });
+        },
+      });
       if (superseded()) return;
       if (t.kind !== "failed") {
         setTranslationResult(t);
         // An empty result would be served from the cache forever.
-        if (result.lines.length > 0) {
-          const entry: CachedEntry = { lines: result.lines, perLine: t.perLine };
-          if (result.status === "plain") entry.plain = true;
-          await cacheSet(ckey, entry);
+        if (t.cacheable && result.lines.length > 0) {
+          await cacheSet(ckey, translatedEntry(result.lines, t.perLine, result.status === "plain"));
         }
       }
     } catch {
       if (superseded()) return;
       setLyrics({ status: "failed", retryable: false });
     }
-  }, []);
+  }, [startTranslation]);
 
   // Fetch lyrics when track identity changes, debounced 400ms to absorb rapid skips.
   // fetchedKeyRef is set eagerly (before the timer) so that A→B→A within 400ms
@@ -390,6 +422,7 @@ export function LyricPanel() {
     if (!playback) {
       fetchedKeyRef.current = null;
       lookupIdRef.current++;
+      cancelTranslation();
       setLyrics(null);
       setTranslationResult(null);
       setSongOverride(false);
@@ -400,7 +433,7 @@ export function LyricPanel() {
     const lookupId = beginLookup(playback);
     const timer = setTimeout(() => lookUp(playback, lookupId), 400);
     return () => clearTimeout(timer);
-  }, [playback, beginLookup, lookUp]);
+  }, [playback, beginLookup, lookUp, cancelTranslation]);
 
   // Tray "No lyrics / Show lyrics for this song", for the track the panel is showing.
   async function toggleSongLyrics() {
@@ -416,6 +449,7 @@ export function LyricPanel() {
     }
     // A fresh id stops an in-flight lookup or translation from overwriting the override.
     lookupIdRef.current++;
+    cancelTranslation();
     setLyrics({ status: "instrumental" });
     setTranslationResult(null);
     setSongOverride(true);
@@ -434,14 +468,13 @@ export function LyricPanel() {
     // supersedes this one, so its result never lands on another song.
     const id = ++lookupIdRef.current;
     setRetranslating(true);
-    const t = await translateLines(lines);
+    // Not streamed: the current translation stays until the new one is complete.
+    const t = await translateSong(lines, { signal: startTranslation() });
     if (lookupIdRef.current !== id) return;
     setRetranslating(false);
     if (t.kind === "failed") return;
     setTranslationResult(t);
-    const entry: CachedEntry = { lines, perLine: t.perLine };
-    if (status === "plain") entry.plain = true;
-    await cacheSet(ckey, entry);
+    if (t.cacheable) await cacheSet(ckey, translatedEntry(lines, t.perLine, status === "plain"));
   }
 
   // The listeners are registered once, so they call through a ref to this render's handlers.

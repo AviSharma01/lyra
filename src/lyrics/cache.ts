@@ -4,6 +4,10 @@ import { buildCacheKey } from "./normalize";
 
 export { buildCacheKey };
 
+// Bump when the translation pipeline changes enough that older entries should be redone.
+// Entries written before versions existed read as 1.
+export const TRANSLATION_VERSION = 2;
+
 export interface CachedEntry {
   lines: LyricLine[];
   perLine: (string | null)[];
@@ -11,9 +15,25 @@ export interface CachedEntry {
   plain?: boolean;
   // Manual "No lyrics for this song" override: shown as instrumental, never looked up.
   instrumental?: boolean;
+  version?: number;
 }
 
 export const noLyricsEntry = (): CachedEntry => ({ lines: [], perLine: [], instrumental: true });
+
+export const translatedEntry = (
+  lines: LyricLine[],
+  perLine: (string | null)[],
+  plain: boolean,
+): CachedEntry => ({
+  lines,
+  perLine,
+  version: TRANSLATION_VERSION,
+  ...(plain ? { plain: true } : {}),
+});
+
+// An older translation is shown at once and redone in the background.
+export const needsUpgrade = (entry: CachedEntry): boolean =>
+  !entry.instrumental && entry.lines.length > 0 && (entry.version ?? 1) < TRANSLATION_VERSION;
 
 interface CacheRow {
   data: string;
@@ -43,6 +63,7 @@ export async function cacheGet(key: string): Promise<CachedEntry | null> {
       perLine: raw.perLine as (string | null)[],
       plain: raw.plain === true,
       instrumental: raw.instrumental === true,
+      version: typeof raw.version === "number" ? raw.version : 1,
     };
   } catch (err) {
     if (import.meta.env.DEV) console.log("[cache] get error:", err);

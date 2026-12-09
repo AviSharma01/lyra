@@ -1,5 +1,10 @@
 import { describe, it, expect } from "vitest";
-import { parseNumberedResponse, assemblePerLine, needsRetry } from "./translate";
+import {
+  parseNumberedResponse,
+  translateSong,
+  type CallModel,
+  type ModelPrompt,
+} from "./translate";
 import { type LyricLine } from "./parseLrc";
 
 function lines(...texts: string[]): LyricLine[] {
@@ -88,77 +93,176 @@ describe("parseNumberedResponse", () => {
   });
 });
 
-describe("assemblePerLine", () => {
-  // Marker strings are deliberately different from input text so a mis-mapped
-  // translation is detectable — an echo would pass even on wrong indices.
 
-  it("leading blank: translation lands on correct index, blank stays null", () => {
-    const ls = lines("", "A", "B");
-    const parsed = new Map([[1, "T:1"], [2, "T:2"]]);
-    const result = assemblePerLine(ls, [1, 2], parsed);
-    expect(result[0]).toBeNull();   // blank gap → null
-    expect(result[1]).toBe("T:1"); // subset #1 → index 1
-    expect(result[2]).toBe("T:2"); // subset #2 → index 2
+// Invented romanized-style lines: every word is unknown, so each one is "translate".
+const romanized = (n: number) => Array.from({ length: n }, (_, i) => `haneul${i + 1}eun bam`);
+
+const NUMBERED = "Translate only these numbered lines:\n";
+
+function requestedIds(prompt: ModelPrompt): number[] {
+  const section = prompt.user.split(NUMBERED)[1];
+  return [...section.matchAll(/^\[\[(\d+)\]\]/gm)].map((m) => Number(m[1]));
+}
+
+// Scripted model: answer(id, call) returns the reply text for that id, or null to omit it.
+function mockModel(answer: (id: number, call: number) => string | null = (id) => `T:${id}`) {
+  const prompts: ModelPrompt[] = [];
+  const callModel: CallModel = async (prompt) => {
+    prompts.push(prompt);
+    const call = prompts.length;
+    return requestedIds(prompt)
+      .flatMap((id) => {
+        const text = answer(id, call);
+        return text === null ? [] : [`[[${id}]] ${text}`];
+      })
+      .join("\n");
+  };
+  return { callModel, prompts };
+}
+
+describe("translateSong", () => {
+  it("never calls the model for an all-English song", async () => {
+    const { callModel, prompts } = mockModel();
+    const t = await translateSong(lines("I wanna stay with you tonight", "oh oh oh", ""), { callModel });
+    expect(prompts).toHaveLength(0);
+    expect(t).toEqual({ kind: "translated", perLine: [null, null, null], cacheable: true });
   });
 
-  it("consecutive blanks: translations skip them correctly", () => {
-    const ls = lines("A", "", "", "B");
-    const parsed = new Map([[1, "T:1"], [2, "T:2"]]);
-    const result = assemblePerLine(ls, [0, 3], parsed);
-    expect(result[0]).toBe("T:1"); // subset #1 → index 0
-    expect(result[1]).toBeNull();
-    expect(result[2]).toBeNull();
-    expect(result[3]).toBe("T:2"); // subset #2 → index 3, not 1
+  it("translates every line in one call when all answers pass", async () => {
+    const { callModel, prompts } = mockModel();
+    const t = await translateSong(lines(...romanized(3)), { callModel });
+    expect(prompts).toHaveLength(1);
+    expect(t).toEqual({ kind: "translated", perLine: ["T:1", "T:2", "T:3"], cacheable: true });
   });
 
-  it("trailing blank stays null", () => {
-    const ls = lines("A", "B", "");
-    const parsed = new Map([[1, "T:1"], [2, "T:2"]]);
-    const result = assemblePerLine(ls, [0, 1], parsed);
-    expect(result[0]).toBe("T:1");
-    expect(result[1]).toBe("T:2");
-    expect(result[2]).toBeNull();
+  it("a repeated line is sent once and its translation fills every occurrence", async () => {
+    const [a, b] = romanized(2);
+    const { callModel, prompts } = mockModel();
+    const t = await translateSong(lines(a, b, a), { callModel });
+    expect(requestedIds(prompts[0])).toEqual([1, 2]);
+    expect(t.kind === "translated" && t.perLine).toEqual(["T:1", "T:2", "T:1"]);
   });
 
-  it("dropped middle line: that slot is null, others land correctly", () => {
-    const ls = lines("A", "B", "C");
-    // Model returned #1 and #3, dropped #2
-    const parsed = new Map([[1, "T:1"], [3, "T:3"]]);
-    const result = assemblePerLine(ls, [0, 1, 2], parsed);
-    expect(result[0]).toBe("T:1");
-    expect(result[1]).toBeNull(); // dropped → null, renders original-only
-    expect(result[2]).toBe("T:3"); // subset #3 → index 2, not confused with dropped #2
+  it("retries only the missing and unchanged lines", async () => {
+    const song = romanized(5);
+    const { callModel, prompts } = mockModel((id, call) => {
+      if (call === 1 && id === 3) return null; // missing
+      if (call === 1 && id === 4) return song[3]; // returned unchanged
+      return `T:${id}`;
+    });
+    const t = await translateSong(lines(...song), { callModel });
+    expect(prompts).toHaveLength(2);
+    expect(requestedIds(prompts[1])).toEqual([3, 4]);
+    expect(t).toEqual({ kind: "translated", perLine: ["T:1", "T:2", "T:3", "T:4", "T:5"], cacheable: true });
   });
 
-  it("all blank lines: every entry is null", () => {
-    const ls = lines("", "", "");
-    const result = assemblePerLine(ls, [], new Map());
-    expect(result).toEqual([null, null, null]);
-  });
-});
-
-describe("needsRetry", () => {
-  it("fewer than half → retry", () => {
-    expect(needsRetry(10, 4)).toBe(true);
+  it("a line still failing after its one retry shows original only", async () => {
+    const { callModel, prompts } = mockModel((id) => (id === 2 ? null : `T:${id}`));
+    const t = await translateSong(lines(...romanized(12)), { callModel });
+    expect(prompts).toHaveLength(2); // one retry, never more
+    expect(t.kind === "translated" && t.perLine[1]).toBeNull();
+    expect(t.kind === "translated" && t.cacheable).toBe(true); // 1 of 12 is within the limit
   });
 
-  it("exactly half → no retry", () => {
-    expect(needsRetry(10, 5)).toBe(false); // 5*2 = 10, not < 10
+  it("is not cacheable when too many lines end untranslated", async () => {
+    const { callModel } = mockModel((id) => (id === 2 || id === 5 ? null : `T:${id}`));
+    const t = await translateSong(lines(...romanized(12)), { callModel });
+    expect(t.kind === "translated" && t.cacheable).toBe(false);
   });
 
-  it("more than half → no retry", () => {
-    expect(needsRetry(10, 6)).toBe(false);
+  describe("shift signal", () => {
+    const english = "I keep waiting for the rain tonight";
+    // Lines 2 and 3 (ids 2 and 3) sit either side of the English line.
+    const song = ["haneul1eun bam", "haneul2eun bam", english, "haneul3eun bam", "haneul4eun bam"];
+
+    it("two shifted lines retry the whole chunk", async () => {
+      const { callModel, prompts } = mockModel((id, call) =>
+        call === 1 && (id === 2 || id === 3) ? english : `T:${id}`,
+      );
+      const t = await translateSong(lines(...song), { callModel });
+      expect(requestedIds(prompts[1])).toEqual([1, 2, 3, 4]);
+      expect(t.kind === "translated" && t.perLine).toEqual(["T:1", "T:2", null, "T:3", "T:4"]);
+    });
+
+    it("one shifted line is retried on its own", async () => {
+      const { callModel, prompts } = mockModel((id, call) => (call === 1 && id === 2 ? english : `T:${id}`));
+      await translateSong(lines(...song), { callModel });
+      expect(requestedIds(prompts[1])).toEqual([2]);
+    });
   });
 
-  it("none parsed, 1 sent → retry", () => {
-    expect(needsRetry(1, 0)).toBe(true);
+  describe("chunks", () => {
+    it("reports each chunk as it finishes", async () => {
+      const { callModel } = mockModel();
+      const seen: number[] = [];
+      await translateSong(lines(...romanized(13)), {
+        callModel,
+        onChunk: (perLine) => seen.push(perLine.filter((t) => t !== null).length),
+      });
+      expect(seen).toEqual([7, 13]);
+    });
+
+    it("every chunk prompt starts with the same context prefix", async () => {
+      const { callModel, prompts } = mockModel();
+      await translateSong(lines(...romanized(13)), { callModel });
+      expect(prompts).toHaveLength(2);
+      const prefix = (p: ModelPrompt) => p.system + p.user.split(NUMBERED)[0];
+      expect(prefix(prompts[0])).toBe(prefix(prompts[1]));
+      expect(requestedIds(prompts[1])).toEqual([8, 9, 10, 11, 12, 13]);
+    });
   });
 
-  it("all parsed → no retry", () => {
-    expect(needsRetry(1, 1)).toBe(false);
-  });
+  describe("errors", () => {
+    const failing = (failOn: number, inner: CallModel): CallModel => {
+      let calls = 0;
+      return async (prompt, signal) => {
+        if (++calls === failOn) throw new Error("Ollama down");
+        return inner(prompt, signal);
+      };
+    };
 
-  it("0 sent, 0 parsed → no retry", () => {
-    expect(needsRetry(0, 0)).toBe(false); // 0*2 = 0, not < 0
+    it("fails when the first call throws", async () => {
+      const t = await translateSong(lines(...romanized(3)), { callModel: failing(1, mockModel().callModel) });
+      expect(t).toEqual({ kind: "failed" });
+    });
+
+    it("keeps earlier chunks when a later chunk throws, but does not cache", async () => {
+      const t = await translateSong(lines(...romanized(13)), { callModel: failing(2, mockModel().callModel) });
+      expect(t.kind).toBe("translated");
+      if (t.kind !== "translated") return;
+      expect(t.perLine.slice(0, 7).every((x) => x !== null)).toBe(true);
+      expect(t.perLine.slice(7).every((x) => x === null)).toBe(true);
+      expect(t.cacheable).toBe(false);
+    });
+
+    it("a retry that throws keeps the first answers; within the limit it is still cacheable", async () => {
+      const inner = mockModel((id) => (id === 2 ? null : `T:${id}`)).callModel;
+      const t = await translateSong(lines(...romanized(12)), { callModel: failing(2, inner) });
+      expect(t.kind).toBe("translated");
+      if (t.kind !== "translated") return;
+      expect(t.perLine[1]).toBeNull();
+      expect(t.perLine.filter((x) => x !== null)).toHaveLength(11);
+      expect(t.cacheable).toBe(true);
+    });
+
+    it("a retry that throws with more failures than the limit is not cacheable", async () => {
+      const inner = mockModel((id) => (id === 2 || id === 5 ? null : `T:${id}`)).callModel;
+      const t = await translateSong(lines(...romanized(12)), { callModel: failing(2, inner) });
+      expect(t.kind === "translated" && t.cacheable).toBe(false);
+    });
+
+    it("an aborted retry is not swallowed", async () => {
+      const controller = new AbortController();
+      let calls = 0;
+      const callModel: CallModel = async () => {
+        if (++calls === 2) {
+          controller.abort();
+          throw new Error("aborted");
+        }
+        return "[[1]] T:1";
+      };
+      const t = await translateSong(lines(...romanized(2)), { callModel, signal: controller.signal });
+      expect(t).toEqual({ kind: "failed" });
+    });
   });
 });

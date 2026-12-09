@@ -1,6 +1,14 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { buildCacheKey } from "./normalize";
-import { cacheDelete, cacheGet, cacheSet, noLyricsEntry } from "./cache";
+import {
+  TRANSLATION_VERSION,
+  cacheDelete,
+  cacheGet,
+  cacheSet,
+  needsUpgrade,
+  noLyricsEntry,
+  translatedEntry,
+} from "./cache";
 
 // Stands in for cached_lyrics: key -> data, for the three statements cache.ts runs.
 const rows = vi.hoisted(() => new Map<string, string>());
@@ -73,5 +81,36 @@ describe("manual no-lyrics override", () => {
     const read = await cacheGet(key);
     expect(read?.instrumental).toBe(false);
     expect(read?.plain).toBe(true);
+  });
+});
+
+describe("translation version", () => {
+  const key = buildCacheKey("Song", "Artist");
+  const line = [{ timeMs: 0, text: "haneul" }];
+
+  beforeEach(() => rows.clear());
+
+  it("new entries carry the current version and need no upgrade", async () => {
+    await cacheSet(key, translatedEntry(line, ["T"], false));
+    const read = await cacheGet(key);
+    expect(read?.version).toBe(TRANSLATION_VERSION);
+    expect(read && needsUpgrade(read)).toBe(false);
+  });
+
+  it("entries written before versions existed read as version 1 and need an upgrade", async () => {
+    rows.set(key, JSON.stringify({ lines: line, perLine: ["T"] }));
+    const read = await cacheGet(key);
+    expect(read?.version).toBe(1);
+    expect(read && needsUpgrade(read)).toBe(true);
+  });
+
+  it("plain is kept on new entries", async () => {
+    await cacheSet(key, translatedEntry(line, ["T"], true));
+    expect((await cacheGet(key))?.plain).toBe(true);
+  });
+
+  it("no-lyrics overrides and empty entries never upgrade", () => {
+    expect(needsUpgrade(noLyricsEntry())).toBe(false);
+    expect(needsUpgrade({ lines: [], perLine: [] })).toBe(false);
   });
 });
