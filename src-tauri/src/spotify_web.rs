@@ -4,8 +4,11 @@
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
 use sha2::{Digest, Sha256};
+use std::collections::HashMap;
 use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
 use std::net::{TcpListener, TcpStream};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
 // Build-time only, so the ID never lives in the repo.
@@ -18,6 +21,11 @@ const CONNECTION_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_REQUEST_BYTES: u64 = 8 * 1024;
 const KEYCHAIN_SERVICE: &str = "com.avi.lyra";
 const KEYCHAIN_ACCOUNT: &str = "spotify_refresh_token";
+const TOKEN_URL: &str = "https://accounts.spotify.com/api/token";
+// Short because the poll thread waits on these calls before emitting playback.
+const API_TIMEOUT: Duration = Duration::from_secs(2);
+const TRANSIENT_RETRY: Duration = Duration::from_secs(60);
+const TOKEN_EXPIRY_MARGIN: Duration = Duration::from_secs(60);
 
 const SUCCESS_PAGE: &str =
     "<!doctype html><title>Lyra</title><p>Connected. You can close this tab.</p>";
@@ -25,23 +33,235 @@ const FAILURE_PAGE: &str =
     "<!doctype html><title>Lyra</title><p>Spotify connection failed. Try again from the menu bar.</p>";
 const NOT_FOUND_PAGE: &str = "Not found";
 
-// No Debug or Serialize: the token must not reach a log line or an IPC payload.
+// No Debug or Serialize on token types: a token must not reach a log line or an IPC payload.
 #[derive(serde::Deserialize)]
 struct TokenResponse {
-    refresh_token: String,
+    access_token: String,
+    expires_in: u64,
+    // Absent when a refresh doesn't rotate the refresh token.
+    refresh_token: Option<String>,
 }
 
-pub fn is_connected() -> bool {
-    keychain_entry()
+struct AccessToken {
+    value: String,
+    expires_at: Instant,
+}
+
+#[derive(serde::Deserialize)]
+struct OAuthError {
+    error: String,
+}
+
+#[derive(serde::Deserialize)]
+struct Track {
+    duration_ms: u64,
+}
+
+#[derive(Debug, PartialEq)]
+pub enum TrackDuration {
+    Known(u64),
+    // Use the AppleScript duration.
+    Unknown,
+    // The refresh token was rejected, removed or unreadable; disconnected for this session.
+    Revoked,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum CacheEntry {
+    Found(u64),
+    Permanent,
+    Transient { retry_after: Instant },
+}
+
+#[derive(Debug, PartialEq)]
+enum Failure {
+    Permanent,
+    Transient,
+    Revoked,
+    NotConnected,
+}
+
+// Mirrors the Keychain entry so the 1 s poll never has to read the Keychain to know.
+static CONNECTED: AtomicBool = AtomicBool::new(false);
+// Held through a refresh, so Disconnect waits for it instead of racing a rotated-token save.
+static ACCESS_TOKEN: Mutex<Option<AccessToken>> = Mutex::new(None);
+static DURATIONS: LazyLock<Mutex<HashMap<String, CacheEntry>>> = LazyLock::new(Default::default);
+
+// Startup only: reads the Keychain once and seeds the in-memory connection state.
+pub fn restore_connection() -> bool {
+    let connected = keychain_entry()
         .and_then(|e| e.get_password().map_err(|_| "no entry"))
-        .is_ok()
+        .is_ok();
+    CONNECTED.store(connected, Ordering::SeqCst);
+    connected
 }
 
 pub fn disconnect() -> Result<(), &'static str> {
+    let mut slot = ACCESS_TOKEN.lock().map_err(|_| "token state poisoned")?;
     match keychain_entry()?.delete_credential() {
-        Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
-        Err(_) => Err("keychain delete failed"),
+        Ok(()) | Err(keyring::Error::NoEntry) => {}
+        Err(_) => return Err("keychain delete failed"),
     }
+    *slot = None;
+    CONNECTED.store(false, Ordering::SeqCst);
+    Ok(())
+}
+
+// Blocking (up to two API_TIMEOUT calls on a cache miss); meant for the poll thread.
+pub fn canonical_duration(track_id: &str) -> TrackDuration {
+    if !CONNECTED.load(Ordering::SeqCst) {
+        return TrackDuration::Unknown;
+    }
+    let cached = DURATIONS.lock().ok().and_then(|c| c.get(track_id).copied());
+    if let Some(hit) = cached.and_then(|e| cache_hit(e, Instant::now())) {
+        return hit;
+    }
+    let entry = match fetch_duration(track_id) {
+        Ok(ms) => CacheEntry::Found(ms),
+        Err(Failure::Permanent) => CacheEntry::Permanent,
+        Err(Failure::Transient) => CacheEntry::Transient {
+            retry_after: Instant::now() + TRANSIENT_RETRY,
+        },
+        Err(Failure::Revoked) => return TrackDuration::Revoked,
+        Err(Failure::NotConnected) => return TrackDuration::Unknown,
+    };
+    if let Ok(mut cache) = DURATIONS.lock() {
+        cache.insert(track_id.to_string(), entry);
+    }
+    match entry {
+        CacheEntry::Found(ms) => TrackDuration::Known(ms),
+        _ => TrackDuration::Unknown,
+    }
+}
+
+// None means the entry has expired and the duration should be fetched again.
+fn cache_hit(entry: CacheEntry, now: Instant) -> Option<TrackDuration> {
+    match entry {
+        CacheEntry::Found(ms) => Some(TrackDuration::Known(ms)),
+        CacheEntry::Permanent => Some(TrackDuration::Unknown),
+        CacheEntry::Transient { retry_after } if now < retry_after => Some(TrackDuration::Unknown),
+        CacheEntry::Transient { .. } => None,
+    }
+}
+
+fn fetch_duration(track_id: &str) -> Result<u64, Failure> {
+    let token = current_access_token()?;
+    let response = api_client()?
+        .get(format!("https://api.spotify.com/v1/tracks/{track_id}"))
+        .bearer_auth(token)
+        .send()
+        .map_err(|_| Failure::Transient)?;
+    let status = response.status().as_u16();
+    if status == 401 {
+        // Rejected before its expiry: drop it so the next attempt refreshes.
+        if let Ok(mut slot) = ACCESS_TOKEN.lock() {
+            *slot = None;
+        }
+    }
+    if !response.status().is_success() {
+        return Err(failure_for_status(status));
+    }
+    let bytes = response.bytes().map_err(|_| Failure::Transient)?;
+    serde_json::from_slice::<Track>(&bytes)
+        .map(|t| t.duration_ms)
+        .map_err(|_| Failure::Transient)
+}
+
+fn failure_for_status(status: u16) -> Failure {
+    match status {
+        // Malformed or unknown id: asking again won't change the answer.
+        400 | 404 => Failure::Permanent,
+        _ => Failure::Transient,
+    }
+}
+
+fn current_access_token() -> Result<String, Failure> {
+    let mut slot = ACCESS_TOKEN.lock().map_err(|_| Failure::Transient)?;
+    // Checked under the lock: a Disconnect that finished while this waited wins.
+    if !CONNECTED.load(Ordering::SeqCst) {
+        return Err(Failure::NotConnected);
+    }
+    if let Some(token) = slot
+        .as_ref()
+        .filter(|t| t.expires_at > Instant::now() + TOKEN_EXPIRY_MARGIN)
+    {
+        return Ok(token.value.clone());
+    }
+    let client_id = CLIENT_ID.ok_or(Failure::NotConnected)?;
+    let entry = keychain_entry().map_err(|_| Failure::Transient)?;
+    let refresh_token = match entry.get_password() {
+        Ok(token) => token,
+        // Deleted outside the app (e.g. Keychain Access), or unreadable (e.g. the access prompt
+        // was denied). Disconnect for this session without deleting, so the prompt doesn't
+        // return on every track; relaunch or Connect tries again.
+        Err(_) => return Err(forget_connection(&mut slot)),
+    };
+    let tokens = match refresh(client_id, &refresh_token) {
+        Err(Failure::Revoked) => {
+            let _ = entry.delete_credential();
+            return Err(forget_connection(&mut slot));
+        }
+        result => result?,
+    };
+    if let Some(rotated) = &tokens.refresh_token {
+        // Spotify can invalidate the old refresh token once it issues a new one.
+        if entry.set_password(rotated).is_err() {
+            #[cfg(debug_assertions)]
+            eprintln!("Spotify: could not save rotated refresh token");
+        }
+    }
+    let token = access_token_from(&tokens).ok_or(Failure::Transient)?;
+    let value = token.value.clone();
+    *slot = Some(token);
+    Ok(value)
+}
+
+fn forget_connection(slot: &mut Option<AccessToken>) -> Failure {
+    *slot = None;
+    CONNECTED.store(false, Ordering::SeqCst);
+    Failure::Revoked
+}
+
+fn refresh(client_id: &str, refresh_token: &str) -> Result<TokenResponse, Failure> {
+    let response = api_client()?
+        .post(TOKEN_URL)
+        .form(&[
+            ("grant_type", "refresh_token"),
+            ("refresh_token", refresh_token),
+            ("client_id", client_id),
+        ])
+        .send()
+        .map_err(|_| Failure::Transient)?;
+    let success = response.status().is_success();
+    let bytes = response.bytes().map_err(|_| Failure::Transient)?;
+    if success {
+        return serde_json::from_slice(&bytes).map_err(|_| Failure::Transient);
+    }
+    match serde_json::from_slice::<OAuthError>(&bytes) {
+        // invalid_client: the app was deleted or the build has a different Client ID, so the
+        // stored token can never work again.
+        Ok(e) if matches!(e.error.as_str(), "invalid_grant" | "invalid_client") => {
+            Err(Failure::Revoked)
+        }
+        _ => Err(Failure::Transient),
+    }
+}
+
+// None if expires_in is too large to represent: plain addition would panic while the token
+// lock is held, poisoning it for the rest of the session.
+fn access_token_from(tokens: &TokenResponse) -> Option<AccessToken> {
+    let expires_at = Instant::now().checked_add(Duration::from_secs(tokens.expires_in))?;
+    Some(AccessToken {
+        value: tokens.access_token.clone(),
+        expires_at,
+    })
+}
+
+fn api_client() -> Result<reqwest::blocking::Client, Failure> {
+    reqwest::blocking::Client::builder()
+        .timeout(API_TIMEOUT)
+        .build()
+        .map_err(|_| Failure::Transient)
 }
 
 // Blocking: runs the whole browser round trip, so call it off the main thread.
@@ -62,10 +282,17 @@ pub fn login() -> Result<(), &'static str> {
     ))?;
     let code = wait_for_code(listener, &state, LOGIN_TIMEOUT)?;
 
-    let refresh_token = exchange_code(client_id, &code, &verifier)?;
+    let tokens = exchange_code(client_id, &code, &verifier)?;
+    let refresh_token = tokens.refresh_token.as_deref().ok_or("no refresh token")?;
+    let mut slot = ACCESS_TOKEN.lock().map_err(|_| "token state poisoned")?;
     keychain_entry()?
-        .set_password(&refresh_token)
-        .map_err(|_| "keychain write failed")
+        .set_password(refresh_token)
+        .map_err(|_| "keychain write failed")?;
+    // Keep the login's access token so the first track doesn't need a refresh; if it's
+    // unusable, the first track refreshes instead.
+    *slot = access_token_from(&tokens);
+    CONNECTED.store(true, Ordering::SeqCst);
+    Ok(())
 }
 
 fn keychain_entry() -> Result<keyring::Entry, &'static str> {
@@ -231,12 +458,16 @@ fn parse_callback(
     })
 }
 
-fn exchange_code(client_id: &str, code: &str, verifier: &str) -> Result<String, &'static str> {
+fn exchange_code(
+    client_id: &str,
+    code: &str,
+    verifier: &str,
+) -> Result<TokenResponse, &'static str> {
     let response = reqwest::blocking::Client::builder()
         .timeout(Duration::from_secs(10))
         .build()
         .map_err(|_| "http client failed")?
-        .post("https://accounts.spotify.com/api/token")
+        .post(TOKEN_URL)
         .form(&[
             ("grant_type", "authorization_code"),
             ("code", code),
@@ -250,9 +481,7 @@ fn exchange_code(client_id: &str, code: &str, verifier: &str) -> Result<String, 
         return Err("token request rejected");
     }
     let bytes = response.bytes().map_err(|_| "token response unreadable")?;
-    let body: TokenResponse =
-        serde_json::from_slice(&bytes).map_err(|_| "token response malformed")?;
-    Ok(body.refresh_token)
+    serde_json::from_slice(&bytes).map_err(|_| "token response malformed")
 }
 
 #[cfg(test)]
@@ -292,6 +521,48 @@ mod tests {
     fn callback_without_code_is_rejected() {
         let line = "GET /callback?state=s1 HTTP/1.1\r\n";
         assert_eq!(parse_callback(line, "s1"), Some(Err("no code in callback")));
+    }
+
+    #[test]
+    fn found_and_permanent_entries_last_for_the_session() {
+        let much_later = Instant::now() + Duration::from_secs(24 * 3600);
+        assert_eq!(
+            cache_hit(CacheEntry::Found(196_000), much_later),
+            Some(TrackDuration::Known(196_000))
+        );
+        assert_eq!(
+            cache_hit(CacheEntry::Permanent, much_later),
+            Some(TrackDuration::Unknown)
+        );
+    }
+
+    #[test]
+    fn transient_entries_expire() {
+        let now = Instant::now();
+        let entry = CacheEntry::Transient {
+            retry_after: now + TRANSIENT_RETRY,
+        };
+        assert_eq!(cache_hit(entry, now), Some(TrackDuration::Unknown));
+        assert_eq!(cache_hit(entry, now + TRANSIENT_RETRY), None);
+    }
+
+    #[test]
+    fn only_bad_or_unknown_ids_fail_permanently() {
+        assert_eq!(failure_for_status(400), Failure::Permanent);
+        assert_eq!(failure_for_status(404), Failure::Permanent);
+        for status in [401, 403, 429, 500, 503] {
+            assert_eq!(failure_for_status(status), Failure::Transient, "{status}");
+        }
+    }
+
+    #[test]
+    fn unrepresentable_expiry_gives_no_token_instead_of_panicking() {
+        let tokens = TokenResponse {
+            access_token: "t".to_string(),
+            expires_in: u64::MAX,
+            refresh_token: None,
+        };
+        assert!(access_token_from(&tokens).is_none());
     }
 
     #[test]

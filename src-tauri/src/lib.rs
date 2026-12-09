@@ -122,10 +122,37 @@ fn disconnect_spotify<R: tauri::Runtime>(spotify_menu: &SpotifyMenu<R>) {
     }
 }
 
+// Swaps in the Web API duration; AppleScript's is trimmed when Crossfade/Automix is on.
+fn apply_canonical_duration<R: tauri::Runtime>(
+    state: &mut spotify::SpotifyState,
+    spotify_menu: Option<&SpotifyMenu<R>>,
+) {
+    let Some(track_id) = state.track_id.as_deref() else {
+        return;
+    };
+    match spotify_web::canonical_duration(track_id) {
+        spotify_web::TrackDuration::Known(ms) => state.duration_ms = ms,
+        spotify_web::TrackDuration::Revoked => {
+            if let Some(m) = spotify_menu {
+                m.show(SpotifyStatus::Disconnected);
+            }
+        }
+        spotify_web::TrackDuration::Unknown => {}
+    }
+}
+
 #[cfg(target_os = "macos")]
-fn start_poll<R: tauri::Runtime>(app: tauri::AppHandle<R>, now_playing_item: MenuItem<R>) {
+fn start_poll<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    now_playing_item: MenuItem<R>,
+    spotify_menu: Option<SpotifyMenu<R>>,
+) {
     std::thread::spawn(move || loop {
-        let state = spotify::fetch_playback();
+        let mut state = spotify::fetch_playback();
+        // Before the emit, so the first lookup for a new track already sees the real duration.
+        if let Some(s) = state.as_mut() {
+            apply_canonical_duration(s, spotify_menu.as_ref());
+        }
 
         // Guard against empty track (Spotify running but no track loaded → stray " · ").
         let full_text: Option<String> = state.as_ref()
@@ -268,7 +295,7 @@ pub fn run() {
                     &[&PredefinedMenuItem::separator(app)?, &spotify_menu.status],
                     quit_index,
                 )?;
-                spotify_menu.show(if spotify_web::is_connected() {
+                spotify_menu.show(if spotify_web::restore_connection() {
                     SpotifyStatus::Connected
                 } else {
                     SpotifyStatus::Disconnected
@@ -277,6 +304,9 @@ pub fn run() {
             } else {
                 None
             };
+
+            #[cfg(target_os = "macos")]
+            let poll_spotify_menu = spotify_menu.clone();
 
             // Clone items into the closure — Arc clones share the live menu item state.
             let minimal_ref = theme_minimal.clone();
@@ -348,7 +378,11 @@ pub fn run() {
             }
 
             #[cfg(target_os = "macos")]
-            start_poll(app.handle().clone(), now_playing.clone());
+            start_poll(
+                app.handle().clone(),
+                now_playing.clone(),
+                poll_spotify_menu,
+            );
 
             Ok(())
         })

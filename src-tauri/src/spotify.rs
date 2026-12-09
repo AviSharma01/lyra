@@ -7,6 +7,9 @@ pub struct SpotifyState {
     pub position_ms: u64,
     pub state: String,
     pub artwork_data: Option<String>,
+    // Rust-only: used to look up the canonical duration, kept out of the playback payload.
+    #[serde(skip)]
+    pub track_id: Option<String>,
 }
 
 pub fn parse_output(output: &str) -> Option<SpotifyState> {
@@ -22,7 +25,23 @@ pub fn parse_output(output: &str) -> Option<SpotifyState> {
     let position_secs: f64 = lines.next()?.trim().parse().ok()?;
     let position_ms = (position_secs * 1000.0) as u64;
     let state = lines.next()?.trim().to_string();
-    Some(SpotifyState { track, artist, album, duration_ms, position_ms, state, artwork_data: None })
+    Some(SpotifyState {
+        track,
+        artist,
+        album,
+        duration_ms,
+        position_ms,
+        state,
+        artwork_data: None,
+        track_id: None,
+    })
+}
+
+// Only `spotify:track:<base62 id>` names a catalog track; episodes and local files don't.
+// The base62 check also makes the id safe to put in a URL path.
+pub fn parse_track_id(uri: &str) -> Option<&str> {
+    uri.strip_prefix("spotify:track:")
+        .filter(|id| !id.is_empty() && id.chars().all(|c| c.is_ascii_alphanumeric()))
 }
 
 // Cache keyed by artwork URL: Some(data_url) = success, None = tried and failed / no art.
@@ -87,7 +106,8 @@ pub fn fetch_playback() -> Option<SpotifyState> {
                 set p to (player position) as string
                 set s to (player state) as string
                 set aw to artwork url of current track
-                return t & linefeed & a & linefeed & al & linefeed & d & linefeed & p & linefeed & s & linefeed & aw
+                set i to id of current track
+                return t & linefeed & a & linefeed & al & linefeed & d & linefeed & p & linefeed & s & linefeed & aw & linefeed & i
             end tell
         end if
     "#;
@@ -101,7 +121,7 @@ pub fn fetch_playback() -> Option<SpotifyState> {
     let text = String::from_utf8_lossy(&output.stdout);
     let text = text.trim();
 
-    // Split at 6 lines for parse_output; 7th line is the artwork URL.
+    // Split at 6 lines for parse_output; 7th line is the artwork URL, 8th the track URI.
     let all_lines: Vec<&str> = text.lines().collect();
     if all_lines.len() < 6 {
         return None;
@@ -114,6 +134,10 @@ pub fn fetch_playback() -> Option<SpotifyState> {
 
     let mut state = parse_output(&six_line_text)?;
     state.artwork_data = artwork_url.and_then(fetch_artwork);
+    state.track_id = all_lines
+        .get(7)
+        .and_then(|s| parse_track_id(s.trim()))
+        .map(String::from);
     Some(state)
 }
 
@@ -138,6 +162,26 @@ mod tests {
         let raw = "Some Song\nSome Artist\nSome Album\n180000\n90.0\npaused\n";
         let state = parse_output(raw).expect("should parse");
         assert_eq!(state.state, "paused");
+    }
+
+    #[test]
+    fn track_uri_gives_its_id() {
+        assert_eq!(
+            parse_track_id("spotify:track:4uLU6hMCjMI75M1A2tKUQC"),
+            Some("4uLU6hMCjMI75M1A2tKUQC")
+        );
+    }
+
+    #[test]
+    fn non_track_uris_give_no_id() {
+        assert_eq!(
+            parse_track_id("spotify:episode:512ojhOuo1ktJprKbVcKyQ"),
+            None
+        );
+        assert_eq!(parse_track_id("spotify:local:Artist:Album:Title:180"), None);
+        assert_eq!(parse_track_id("spotify:track:"), None);
+        assert_eq!(parse_track_id("spotify:track:abc/../me"), None);
+        assert_eq!(parse_track_id(""), None);
     }
 
     #[test]
