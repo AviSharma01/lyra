@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 import { buildCacheKey } from "./normalize";
 import {
   TRANSLATION_VERSION,
+  cacheAdd,
   cacheDelete,
   cacheGet,
   cacheSet,
@@ -12,7 +13,7 @@ import {
   translatedEntry,
 } from "./cache";
 
-// Stands in for cached_lyrics: key -> data, for the three statements cache.ts runs.
+// Stands in for cached_lyrics: key -> data, for the statements cache.ts runs.
 const rows = vi.hoisted(() => new Map<string, string>());
 
 vi.mock("@tauri-apps/plugin-sql", () => ({
@@ -21,7 +22,9 @@ vi.mock("@tauri-apps/plugin-sql", () => ({
       select: async (_sql: string, [key]: string[]) =>
         rows.has(key) ? [{ data: rows.get(key) }] : [],
       execute: async (sql: string, [key, data]: string[]) => {
-        if (sql.startsWith("INSERT")) rows.set(key, data);
+        if (sql.startsWith("INSERT OR IGNORE")) {
+          if (!rows.has(key)) rows.set(key, data);
+        } else if (sql.startsWith("INSERT")) rows.set(key, data);
         else if (sql.startsWith("DELETE")) rows.delete(key);
       },
     }),
@@ -159,5 +162,27 @@ describe("lyrics-only entries", () => {
     rows.set(key, JSON.stringify({ lines: line, perLine: [] }));
     const read = await cacheGet(key);
     expect(read && isUntranslated(read)).toBe(false);
+  });
+});
+
+describe("cacheAdd", () => {
+  const key = buildCacheKey("Song", "Artist");
+  const line = [{ timeMs: 0, text: "haneul" }];
+
+  beforeEach(() => rows.clear());
+
+  it("writes when the song has no entry", async () => {
+    await cacheAdd(key, lyricsOnlyEntry(line, false));
+    expect((await cacheGet(key))?.lines).toEqual(line);
+  });
+
+  it("never replaces an override or a saved translation", async () => {
+    await cacheSet(key, noLyricsEntry());
+    await cacheAdd(key, lyricsOnlyEntry(line, false));
+    expect((await cacheGet(key))?.instrumental).toBe(true);
+
+    await cacheSet(key, translatedEntry(line, ["sky"], false));
+    await cacheAdd(key, lyricsOnlyEntry(line, false));
+    expect((await cacheGet(key))?.perLine).toEqual(["sky"]);
   });
 });

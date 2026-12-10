@@ -62,6 +62,20 @@ export async function cacheSet(key: string, entry: CachedEntry): Promise<void> {
   }
 }
 
+// Never replaces a row: a background lookup must not overwrite an override or a translation
+// saved while it was in flight. One statement, so nothing can land between a check and a write.
+export async function cacheAdd(key: string, entry: CachedEntry): Promise<void> {
+  try {
+    const conn = await getDb();
+    await conn.execute(
+      "INSERT OR IGNORE INTO cached_lyrics (key, data, created_at) VALUES (?, ?, ?)",
+      [key, JSON.stringify(entry), Date.now()],
+    );
+  } catch (err) {
+    if (import.meta.env.DEV) console.log("[cache] add error:", err);
+  }
+}
+
 export async function cacheDelete(key: string): Promise<void> {
   try {
     const conn = await getDb();

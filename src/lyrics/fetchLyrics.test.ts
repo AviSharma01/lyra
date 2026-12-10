@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { fetch } from "@tauri-apps/plugin-http";
 import { fetchLyrics } from "./fetchLyrics";
+import { writeLookupLog } from "./lookupLog";
 import { fixtures } from "./fixtures/lrclib";
 
 vi.mock("@tauri-apps/plugin-http", () => ({ fetch: vi.fn() }));
@@ -75,6 +76,21 @@ describe("fetchLyrics: timeouts", () => {
   it("a timed-out exact request is a final failure", async () => {
     lrclib(timeout(), json([]));
     expect(await run()).toEqual({ status: "failed", retryable: false });
+  });
+
+  it("a cancelled lookup is a final failure", async () => {
+    const cancel = new AbortController();
+    // The cancel must reach the request itself, or the request answers normally.
+    vi.mocked(fetch).mockImplementation(async (_input, init) => {
+      cancel.abort();
+      if (init?.signal?.aborted) throw new Error("Request cancelled");
+      return json(fixtures.besameMucho.exact);
+    });
+    const result = await fetchLyrics(track, "Consuelo Velázquez", "", durationMs, cancel.signal);
+    expect(result).toEqual({ status: "failed", retryable: false });
+    expect(vi.mocked(writeLookupLog).mock.lastCall?.[0].trace.detail.error).toBe(
+      "cancelled for newer lookup",
+    );
   });
 
   it("a network error is retryable", async () => {

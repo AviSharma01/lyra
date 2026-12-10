@@ -25,9 +25,14 @@ const TIMEOUT_MS = 120_000;
 // The signal covers the body read too: plugin-http cancels the Rust request on abort.
 // Each timer is kept so the lookup can tell a timeout from a network error: plugin-http
 // reports both as a plain Error.
-function lrclibFetch(url: string, timers: AbortSignal[]): Promise<Response> {
-  const signal = AbortSignal.timeout(TIMEOUT_MS);
-  timers.push(signal);
+function lrclibFetch(
+  url: string,
+  timers: AbortSignal[],
+  cancel: AbortSignal | undefined,
+): Promise<Response> {
+  const timer = AbortSignal.timeout(TIMEOUT_MS);
+  timers.push(timer);
+  const signal = cancel ? AbortSignal.any([timer, cancel]) : timer;
   return fetch(url, { headers: HEADERS, signal });
 }
 
@@ -68,9 +73,11 @@ export async function fetchLyrics(
   artist: string,
   album: string,
   durationMs: number,
+  // Cancels the lookup; it then fails without a retry.
+  cancel?: AbortSignal,
 ): Promise<LyricsResult> {
   const trace: LookupTrace = { reason: "threw", detail: {} };
-  const result = await lookup(track, artist, album, durationMs, trace);
+  const result = await lookup(track, artist, album, durationMs, trace, cancel);
   void writeLookupLog({ track, artist, album, durationMs, outcome: result.status, trace });
   return result;
 }
@@ -83,8 +90,9 @@ async function search(
   durationSecs: number,
   detail: LookupDetail,
   timers: AbortSignal[],
+  cancel: AbortSignal | undefined,
 ): Promise<LrclibEntry[] | FailedResult> {
-  const res = await lrclibFetch(searchUrl(track, artist), timers);
+  const res = await lrclibFetch(searchUrl(track, artist), timers, cancel);
   detail.searchStatus = res.status;
   if (!res.ok) return httpFailure(res);
   const results = (await res.json()) as LrclibEntry[];
@@ -98,6 +106,7 @@ async function lookup(
   album: string,
   durationMs: number,
   trace: LookupTrace,
+  cancel: AbortSignal | undefined,
 ): Promise<LyricsResult> {
   const start = Date.now();
   const durationSecs = Math.round(durationMs / 1000);
@@ -112,7 +121,7 @@ async function lookup(
     if (album) exactParams.set("album_name", album);
     const exactUrl = `${BASE}/api/get?${exactParams}`;
 
-    const exactRes = await lrclibFetch(exactUrl, timers);
+    const exactRes = await lrclibFetch(exactUrl, timers, cancel);
     trace.detail.exactStatus = exactRes.status;
 
     const normalizedTrack = normalizeName(track);
@@ -141,6 +150,7 @@ async function lookup(
           durationSecs,
           trace.detail,
           timers,
+          cancel,
         );
         if (Array.isArray(searched)) results = searched;
         else failure = searched;
@@ -163,10 +173,14 @@ async function lookup(
     return result;
   } catch (err) {
     trace.reason = "threw";
-    trace.detail.error = String(err);
+    // plugin-http reports a cancel as "Request cancelled", like a timeout; the log tells
+    // them apart.
+    trace.detail.error = cancel?.aborted ? "cancelled for newer lookup" : String(err);
     if (import.meta.env.DEV)
       console.log(`[lyrics] fetch threw: ${err} (${Date.now() - start}ms elapsed)`);
-    // A network error is worth another attempt; after a timeout the next play retries.
-    return { status: "failed", retryable: !timers.some((t) => t.aborted) };
+    // A network error is worth another attempt; after a timeout or a cancel the next play
+    // retries.
+    const stopped = cancel?.aborted || timers.some((t) => t.aborted);
+    return { status: "failed", retryable: !stopped };
   }
 }
