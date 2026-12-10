@@ -2,11 +2,12 @@ import { useEffect, useRef, useState, memo, useCallback, type RefObject } from "
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { load } from "@tauri-apps/plugin-store";
+import { fetch } from "@tauri-apps/plugin-http";
 import { motion, AnimatePresence } from "motion/react";
 import { fetchLyrics, type LyricsResult } from "./lyrics/fetchLyrics";
 import { type LyricLine } from "./lyrics/parseLrc";
 import { findCurrentLine } from "./lyrics/findCurrentLine";
-import { translateSong, type TranslationResult } from "./lyrics/translate";
+import { ollamaChat, translateSong, type TranslationResult } from "./lyrics/translate";
 import {
   buildCacheKey,
   cacheDelete,
@@ -46,6 +47,8 @@ interface PlaybackTick {
   timestamp: number;
   playing: boolean;
 }
+
+const callModel = ollamaChat(fetch);
 
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
@@ -375,7 +378,7 @@ export function LyricPanel() {
           setTranslationResult({ kind: "translated", perLine: cached.perLine });
           if (!needsUpgrade(cached) || failedUpgradesRef.current.has(ckey)) return;
           // Quiet upgrade: the old translation stays until the new one is complete and good.
-          const t = await translateSong(cached.lines, { signal: startTranslation() });
+          const t = await translateSong(cached.lines, { signal: startTranslation(), callModel });
           if (superseded()) return;
           if (t.kind === "failed" || !t.cacheable) {
             failedUpgradesRef.current.add(ckey);
@@ -406,6 +409,7 @@ export function LyricPanel() {
 
         const t = await translateSong(result.lines, {
           signal: startTranslation(),
+          callModel,
           // Each chunk shows as soon as it is checked.
           onChunk: (perLine) => {
             if (!superseded()) setTranslationResult({ kind: "translated", perLine });
@@ -485,7 +489,7 @@ export function LyricPanel() {
     const id = ++lookupIdRef.current;
     setRetranslating(true);
     // Not streamed: the current translation stays until the new one is complete.
-    const t = await translateSong(lines, { signal: startTranslation() });
+    const t = await translateSong(lines, { signal: startTranslation(), callModel });
     if (lookupIdRef.current !== id) return;
     setRetranslating(false);
     if (t.kind === "failed") return;

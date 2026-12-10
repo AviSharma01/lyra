@@ -92,28 +92,29 @@ interface OllamaChatResponse {
   message: { content: string };
 }
 
-// Dynamic import keeps @tauri-apps/plugin-http out of module-level scope so the Node-env
-// test suite can import the pure functions above without a Tauri runtime present.
-async function ollamaChat({ system, user }: ModelPrompt, signal?: AbortSignal): Promise<string> {
-  const { fetch } = await import("@tauri-apps/plugin-http");
-  const res = await fetch(OLLAMA_URL, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      model: OLLAMA_MODEL,
-      messages: [
-        { role: "system", content: system },
-        { role: "user", content: user },
-      ],
-      stream: false,
-      // Gemma 4 can think; reasoning only adds latency here and must not reach the parser.
-      think: false,
-    }),
-    signal,
-  });
-  if (!res.ok) throw new Error(`Ollama ${res.status}`);
-  const data = (await res.json()) as OllamaChatResponse;
-  return data.message.content;
+// plugin-http comes from the caller, so this module has no Tauri import and the core,
+// the tests and the eval script can load it in Node.
+export function ollamaChat(http: typeof fetch): CallModel {
+  return async ({ system, user }, signal) => {
+    const res = await http(OLLAMA_URL, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        model: OLLAMA_MODEL,
+        messages: [
+          { role: "system", content: system },
+          { role: "user", content: user },
+        ],
+        stream: false,
+        // Gemma 4 can think; reasoning only adds latency here and must not reach the parser.
+        think: false,
+      }),
+      signal,
+    });
+    if (!res.ok) throw new Error(`Ollama ${res.status}`);
+    const data = (await res.json()) as OllamaChatResponse;
+    return data.message.content;
+  };
 }
 
 // One call, then at most one retry: the whole chunk if it drifted, else just the failed lines.
@@ -157,10 +158,10 @@ export async function translateSong(
   options: {
     signal?: AbortSignal;
     onChunk?: (perLine: (string | null)[]) => void;
-    callModel?: CallModel;
-  } = {},
+    callModel: CallModel;
+  },
 ): Promise<SongTranslation> {
-  const { signal, onChunk, callModel = ollamaChat } = options;
+  const { signal, onChunk, callModel } = options;
   const plan = planTranslation(lines);
   const done = new Map<number, string>();
   let failed = 0;
