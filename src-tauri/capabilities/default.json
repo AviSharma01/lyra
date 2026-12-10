@@ -9,7 +9,7 @@
       "identifier": "http:default",
       "allow": [
         { "url": "https://lrclib.net/*" },
-        { "url": "http://localhost:11434/*" }
+        { "url": "http://localhost:11434/api/chat" }
       ]
     },
     "sql:default",

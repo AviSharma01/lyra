@@ -35,6 +35,14 @@ export interface LookupLogRow {
   trace: LookupTrace;
 }
 
+const MAX_LOG_ROWS = 1000;
+
+// Response bodies hold full lyrics, so only dev builds keep them.
+function storedDetail(detail: LookupDetail): LookupDetail {
+  if (import.meta.env.DEV) return detail;
+  return { ...detail, exactBody: undefined, searchBody: undefined };
+}
+
 // Diagnostics only: never throws, so a logging failure can't reach the lyric lookup.
 export async function writeLookupLog(row: LookupLogRow): Promise<void> {
   try {
@@ -49,8 +57,12 @@ export async function writeLookupLog(row: LookupLogRow): Promise<void> {
         row.durationMs,
         row.outcome,
         row.trace.reason,
-        JSON.stringify(row.trace.detail),
+        JSON.stringify(storedDetail(row.trace.detail)),
       ],
+    );
+    await conn.execute(
+      "DELETE FROM lookup_log WHERE id NOT IN (SELECT id FROM lookup_log ORDER BY id DESC LIMIT ?)",
+      [MAX_LOG_ROWS],
     );
   } catch (err) {
     if (import.meta.env.DEV) console.log("[lookup-log] write error:", err);

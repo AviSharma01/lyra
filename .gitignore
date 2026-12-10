@@ -34,7 +34,7 @@ src-tauri/target/
 *.sqlite
 
 # Translation eval: lyrics, model outputs and the song list stay local
-eval/
+/eval/
 
 # Secrets (none yet, but lock it in now)
 .env

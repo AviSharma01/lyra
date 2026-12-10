@@ -18,7 +18,7 @@ export type LyricsResult =
 const BASE = "https://lrclib.net";
 // User-Agent is set explicitly so it lands on the native reqwest request,
 // not the webview — plugin-http passes headers to Rust before the OS call.
-const HEADERS = { "User-Agent": "Lyra/0.1 (github.com/avisharma/lyra)" };
+const HEADERS = { "User-Agent": "Lyra/0.1 (github.com/AviSharma01/lyra)" };
 const TIMEOUT_MS = 8000;
 
 // The signal covers the body read too: plugin-http cancels the Rust request on abort.

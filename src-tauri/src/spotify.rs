@@ -1,3 +1,7 @@
+use std::io::Read;
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct SpotifyState {
     pub track: String,
@@ -44,37 +48,93 @@ pub fn parse_track_id(uri: &str) -> Option<&str> {
         .filter(|id| !id.is_empty() && id.chars().all(|c| c.is_ascii_alphanumeric()))
 }
 
-// Cache keyed by artwork URL: Some(data_url) = success, None = tried and failed / no art.
-// Stored as (url, Option<data_url>) so both hits and misses avoid re-fetching every tick.
-static ARTWORK_CACHE: std::sync::Mutex<Option<(String, Option<String>)>> =
-    std::sync::Mutex::new(None);
+// Spotify's image CDNs (i.scdn.co included); any other host is never fetched.
+const ARTWORK_HOST_SUFFIXES: [&str; 2] = [".scdn.co", ".spotifycdn.com"];
+// Short because the poll thread waits on this before emitting playback.
+const ARTWORK_TIMEOUT: Duration = Duration::from_secs(3);
+const MAX_ARTWORK_BYTES: u64 = 2 * 1024 * 1024;
+const ARTWORK_RETRY: Duration = Duration::from_secs(30);
 
-fn fetch_artwork(url: &str) -> Option<String> {
-    // Check cache first (covers both success and confirmed-miss entries).
-    if let Ok(guard) = ARTWORK_CACHE.lock() {
-        if let Some((cached_url, data)) = guard.as_ref() {
-            if cached_url == url {
-                return data.clone();
-            }
-        }
-    }
-
-    let result = fetch_artwork_inner(url);
-
-    if let Ok(mut guard) = ARTWORK_CACHE.lock() {
-        *guard = Some((url.to_string(), result.clone()));
-    }
-
-    result
+#[derive(Debug, Clone, PartialEq)]
+enum Artwork {
+    Found(String),
+    // The server's own answer: no usable image at this URL.
+    Missing,
+    // Offline, timed out or a server error: worth asking again later.
+    Transient { retry_after: Instant },
 }
 
-fn fetch_artwork_inner(url: &str) -> Option<String> {
-    let response = reqwest::blocking::get(url).ok()?;
+// Only the current URL is kept, so every tick of the same track is a cache hit.
+static ARTWORK_CACHE: Mutex<Option<(String, Artwork)>> = Mutex::new(None);
+
+fn fetch_artwork(url: &str) -> Option<String> {
+    let cached = ARTWORK_CACHE.lock().ok().and_then(|guard| {
+        guard
+            .as_ref()
+            .filter(|(cached_url, _)| cached_url == url)
+            .map(|(_, art)| art.clone())
+    });
+    if let Some(hit) = cached.and_then(|art| artwork_hit(art, Instant::now())) {
+        return hit;
+    }
+    let art = match download_artwork(url) {
+        Ok(Some(data_url)) => Artwork::Found(data_url),
+        Ok(None) => Artwork::Missing,
+        Err(()) => Artwork::Transient {
+            retry_after: Instant::now() + ARTWORK_RETRY,
+        },
+    };
+    if let Ok(mut guard) = ARTWORK_CACHE.lock() {
+        *guard = Some((url.to_string(), art.clone()));
+    }
+    artwork_hit(art, Instant::now()).flatten()
+}
+
+// None means the entry has expired and the artwork should be fetched again.
+fn artwork_hit(art: Artwork, now: Instant) -> Option<Option<String>> {
+    match art {
+        Artwork::Found(data_url) => Some(Some(data_url)),
+        Artwork::Missing => Some(None),
+        Artwork::Transient { retry_after } if now < retry_after => Some(None),
+        Artwork::Transient { .. } => None,
+    }
+}
+
+// Parsed, not prefix-matched, so userinfo or look-alike hosts can't pass.
+fn is_allowed_artwork_url(raw: &str) -> bool {
+    let Ok(url) = url::Url::parse(raw) else {
+        return false;
+    };
+    url.scheme() == "https"
+        && url
+            .host_str()
+            .is_some_and(|host| ARTWORK_HOST_SUFFIXES.iter().any(|s| host.ends_with(s)))
+}
+
+fn is_transient_status(status: u16) -> bool {
+    matches!(status, 408 | 429) || status >= 500
+}
+
+// Err: try again later. Ok(None): this URL has no usable image.
+fn download_artwork(url: &str) -> Result<Option<String>, ()> {
+    let response = reqwest::blocking::Client::builder()
+        .timeout(ARTWORK_TIMEOUT)
+        // A redirect could leave the allowed origin.
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .map_err(|_| ())?
+        .get(url)
+        .send()
+        .map_err(|_| ())?;
+    let status = response.status().as_u16();
+    if is_transient_status(status) {
+        return Err(());
+    }
     if !response.status().is_success() {
-        return None;
+        return Ok(None);
     }
 
-    // Capture content-type before consuming response with .bytes().
+    // Capture content-type before the body read consumes the response.
     let mime = response
         .headers()
         .get(reqwest::header::CONTENT_TYPE)
@@ -84,14 +144,19 @@ fn fetch_artwork_inner(url: &str) -> Option<String> {
         .filter(|s| s.starts_with("image/"))
         .unwrap_or_else(|| "image/jpeg".to_string());
 
-    let bytes = response.bytes().ok()?;
-    if bytes.is_empty() {
-        return None;
+    // One byte past the cap is enough to tell an oversized image apart.
+    let mut bytes = Vec::new();
+    response
+        .take(MAX_ARTWORK_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|_| ())?;
+    if bytes.is_empty() || bytes.len() as u64 > MAX_ARTWORK_BYTES {
+        return Ok(None);
     }
 
     use base64::Engine;
     let encoded = base64::engine::general_purpose::STANDARD.encode(&bytes);
-    Some(format!("data:{};base64,{}", mime, encoded))
+    Ok(Some(format!("data:{};base64,{}", mime, encoded)))
 }
 
 #[cfg(target_os = "macos")]
@@ -130,7 +195,7 @@ pub fn fetch_playback() -> Option<SpotifyState> {
     let artwork_url = all_lines
         .get(6)
         .map(|s| s.trim())
-        .filter(|s| !s.is_empty() && s.starts_with("http"));
+        .filter(|s| is_allowed_artwork_url(s));
 
     let mut state = parse_output(&six_line_text)?;
     state.artwork_data = artwork_url.and_then(fetch_artwork);
@@ -182,6 +247,61 @@ mod tests {
         assert_eq!(parse_track_id("spotify:track:"), None);
         assert_eq!(parse_track_id("spotify:track:abc/../me"), None);
         assert_eq!(parse_track_id(""), None);
+    }
+
+    #[test]
+    fn artwork_from_spotify_cdn_hosts_is_allowed() {
+        for url in [
+            "https://i.scdn.co/image/ab67616d0000b273",
+            "https://mosaic.scdn.co/640/ab67616d",
+            "https://image-cdn-ak.spotifycdn.com/image/ab67616d",
+        ] {
+            assert!(is_allowed_artwork_url(url), "{url}");
+        }
+    }
+
+    #[test]
+    fn look_alike_or_insecure_artwork_urls_are_rejected() {
+        for url in [
+            "https://scdn.co.evil.com/image/x",
+            "https://evilscdn.co/image/x",
+            "https://i.scdn.co@evil.com/image/x",
+            "https://evil.com/i.scdn.co/image/x",
+            "http://i.scdn.co/image/x",
+            "not a url",
+        ] {
+            assert!(!is_allowed_artwork_url(url), "{url}");
+        }
+    }
+
+    #[test]
+    fn found_and_missing_artwork_last_for_the_track() {
+        let much_later = Instant::now() + Duration::from_secs(3600);
+        assert_eq!(
+            artwork_hit(Artwork::Found("data:x".to_string()), much_later),
+            Some(Some("data:x".to_string()))
+        );
+        assert_eq!(artwork_hit(Artwork::Missing, much_later), Some(None));
+    }
+
+    #[test]
+    fn transient_artwork_failures_retry_after_30_s() {
+        let now = Instant::now();
+        let art = Artwork::Transient {
+            retry_after: now + ARTWORK_RETRY,
+        };
+        assert_eq!(artwork_hit(art.clone(), now), Some(None));
+        assert_eq!(artwork_hit(art, now + ARTWORK_RETRY), None);
+    }
+
+    #[test]
+    fn only_timeouts_rate_limits_and_server_errors_are_transient() {
+        for status in [408, 429, 500, 503] {
+            assert!(is_transient_status(status), "{status}");
+        }
+        for status in [200, 301, 403, 404] {
+            assert!(!is_transient_status(status), "{status}");
+        }
     }
 
     #[test]
