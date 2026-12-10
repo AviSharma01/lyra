@@ -1,39 +1,18 @@
 import Database from "@tauri-apps/plugin-sql";
 import { type LyricLine } from "./parseLrc";
 import { buildCacheKey } from "./normalize";
+import { type CachedEntry } from "./cacheEntry";
 
 export { buildCacheKey };
-
-// Bump when the translation pipeline changes enough that older entries should be redone.
-// Entries written before versions existed read as 1.
-export const TRANSLATION_VERSION = 3;
-
-export interface CachedEntry {
-  lines: LyricLine[];
-  perLine: (string | null)[];
-  // Written only for plain (unsynced) entries, so every row without it, old or new, is synced.
-  plain?: boolean;
-  // Manual "No lyrics for this song" override: shown as instrumental, never looked up.
-  instrumental?: boolean;
-  version?: number;
-}
-
-export const noLyricsEntry = (): CachedEntry => ({ lines: [], perLine: [], instrumental: true });
-
-export const translatedEntry = (
-  lines: LyricLine[],
-  perLine: (string | null)[],
-  plain: boolean,
-): CachedEntry => ({
-  lines,
-  perLine,
-  version: TRANSLATION_VERSION,
-  ...(plain ? { plain: true } : {}),
-});
-
-// An older translation is shown at once and redone in the background.
-export const needsUpgrade = (entry: CachedEntry): boolean =>
-  !entry.instrumental && entry.lines.length > 0 && (entry.version ?? 1) < TRANSLATION_VERSION;
+export {
+  TRANSLATION_VERSION,
+  isUntranslated,
+  lyricsOnlyEntry,
+  needsUpgrade,
+  noLyricsEntry,
+  translatedEntry,
+  type CachedEntry,
+} from "./cacheEntry";
 
 interface CacheRow {
   data: string;
@@ -62,6 +41,7 @@ export async function cacheGet(key: string): Promise<CachedEntry | null> {
       perLine: raw.perLine as (string | null)[],
       plain: raw.plain === true,
       instrumental: raw.instrumental === true,
+      translated: raw.translated !== false,
       version: typeof raw.version === "number" ? raw.version : 1,
     };
   } catch (err) {

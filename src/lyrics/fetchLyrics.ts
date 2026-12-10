@@ -19,11 +19,16 @@ const BASE = "https://lrclib.net";
 // User-Agent is set explicitly so it lands on the native reqwest request,
 // not the webview — plugin-http passes headers to Rust before the OS call.
 const HEADERS = { "User-Agent": "Lyra/0.1 (github.com/AviSharma01/lyra)" };
-const TIMEOUT_MS = 8000;
+// LRCLIB has taken 45-105 s to answer: a slow answer is waited for, never restarted.
+const TIMEOUT_MS = 120_000;
 
 // The signal covers the body read too: plugin-http cancels the Rust request on abort.
-function lrclibFetch(url: string): Promise<Response> {
-  return fetch(url, { headers: HEADERS, signal: AbortSignal.timeout(TIMEOUT_MS) });
+// Each timer is kept so the lookup can tell a timeout from a network error: plugin-http
+// reports both as a plain Error.
+function lrclibFetch(url: string, timers: AbortSignal[]): Promise<Response> {
+  const signal = AbortSignal.timeout(TIMEOUT_MS);
+  timers.push(signal);
+  return fetch(url, { headers: HEADERS, signal });
 }
 
 function httpFailure(res: Response): FailedResult {
@@ -77,8 +82,9 @@ async function search(
   normalizedTrack: string,
   durationSecs: number,
   detail: LookupDetail,
+  timers: AbortSignal[],
 ): Promise<LrclibEntry[] | FailedResult> {
-  const res = await lrclibFetch(searchUrl(track, artist));
+  const res = await lrclibFetch(searchUrl(track, artist), timers);
   detail.searchStatus = res.status;
   if (!res.ok) return httpFailure(res);
   const results = (await res.json()) as LrclibEntry[];
@@ -95,6 +101,7 @@ async function lookup(
 ): Promise<LyricsResult> {
   const start = Date.now();
   const durationSecs = Math.round(durationMs / 1000);
+  const timers: AbortSignal[] = [];
 
   try {
     const exactParams = new URLSearchParams({
@@ -105,7 +112,7 @@ async function lookup(
     if (album) exactParams.set("album_name", album);
     const exactUrl = `${BASE}/api/get?${exactParams}`;
 
-    const exactRes = await lrclibFetch(exactUrl);
+    const exactRes = await lrclibFetch(exactUrl, timers);
     trace.detail.exactStatus = exactRes.status;
 
     const normalizedTrack = normalizeName(track);
@@ -127,7 +134,14 @@ async function lookup(
     if (!exact?.syncedLyrics) {
       let failure: FailedResult | null = null;
       try {
-        const searched = await search(track, artist, normalizedTrack, durationSecs, trace.detail);
+        const searched = await search(
+          track,
+          artist,
+          normalizedTrack,
+          durationSecs,
+          trace.detail,
+          timers,
+        );
         if (Array.isArray(searched)) results = searched;
         else failure = searched;
       } catch (err) {
@@ -152,7 +166,7 @@ async function lookup(
     trace.detail.error = String(err);
     if (import.meta.env.DEV)
       console.log(`[lyrics] fetch threw: ${err} (${Date.now() - start}ms elapsed)`);
-    // A timeout or network error: worth another attempt.
-    return { status: "failed", retryable: true };
+    // A network error is worth another attempt; after a timeout the next play retries.
+    return { status: "failed", retryable: !timers.some((t) => t.aborted) };
   }
 }

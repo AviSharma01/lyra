@@ -5,6 +5,8 @@ import {
   cacheDelete,
   cacheGet,
   cacheSet,
+  isUntranslated,
+  lyricsOnlyEntry,
   needsUpgrade,
   noLyricsEntry,
   translatedEntry,
@@ -120,5 +122,42 @@ describe("translation version", () => {
   it("no-lyrics overrides and empty entries never upgrade", () => {
     expect(needsUpgrade(noLyricsEntry())).toBe(false);
     expect(needsUpgrade({ lines: [], perLine: [] })).toBe(false);
+  });
+});
+
+describe("lyrics-only entries", () => {
+  const key = buildCacheKey("Song", "Artist");
+  const line = [{ timeMs: 0, text: "haneul" }];
+
+  beforeEach(() => rows.clear());
+
+  it("read back as untranslated, keep plain, and need no upgrade", async () => {
+    await cacheSet(key, lyricsOnlyEntry(line, true));
+    const read = await cacheGet(key);
+    expect(read && isUntranslated(read)).toBe(true);
+    expect(read?.plain).toBe(true);
+    expect(read?.lines).toEqual(line);
+    expect(read && needsUpgrade(read)).toBe(false);
+  });
+
+  it("a translated entry replacing one is no longer untranslated", async () => {
+    await cacheSet(key, lyricsOnlyEntry(line, false));
+    await cacheSet(key, translatedEntry(line, ["sky"], false));
+    const read = await cacheGet(key);
+    expect(read && isUntranslated(read)).toBe(false);
+    expect(read?.perLine).toEqual(["sky"]);
+  });
+
+  it("an all-English song (every perLine null) is translated, not untranslated", async () => {
+    await cacheSet(key, translatedEntry([{ timeMs: 0, text: "hello" }], [null], false));
+    const read = await cacheGet(key);
+    expect(read && isUntranslated(read)).toBe(false);
+    expect(read && needsUpgrade(read)).toBe(false);
+  });
+
+  it("entries written before the marker existed read as translated", async () => {
+    rows.set(key, JSON.stringify({ lines: line, perLine: [] }));
+    const read = await cacheGet(key);
+    expect(read && isUntranslated(read)).toBe(false);
   });
 });

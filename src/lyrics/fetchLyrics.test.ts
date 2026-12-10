@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { fetch } from "@tauri-apps/plugin-http";
 import { fetchLyrics } from "./fetchLyrics";
 import { fixtures } from "./fixtures/lrclib";
@@ -6,18 +6,28 @@ import { fixtures } from "./fixtures/lrclib";
 vi.mock("@tauri-apps/plugin-http", () => ({ fetch: vi.fn() }));
 vi.mock("./lookupLog", () => ({ writeLookupLog: vi.fn() }));
 
-type Reply = Response | DOMException;
+const TIMEOUT = Symbol("timeout");
+type Reply = Response | Error | typeof TIMEOUT;
 
 const json = (body: unknown) => new Response(JSON.stringify(body), { status: 200 });
 const status = (code: number, headers: Record<string, string> = {}) =>
   new Response(null, { status: code, headers });
-const timeout = () => new DOMException("The operation timed out.", "TimeoutError");
+const timeout = (): Reply => TIMEOUT;
+const networkError = () => new Error("error sending request for url");
 
-// Routes /api/get and /api/search to canned replies; anything but a Response is thrown.
+// The request timers, made controllable so a test can fire one.
+const timers = new Map<AbortSignal, AbortController>();
+
+// Routes /api/get and /api/search to canned replies. A timeout fires the request's own
+// timer and then fails the way plugin-http does; an Error is thrown as is.
 function lrclib(exact: Reply, search: Reply): void {
-  vi.mocked(fetch).mockImplementation(async (input) => {
+  vi.mocked(fetch).mockImplementation(async (input, init) => {
     const reply = String(input).includes("/api/get") ? exact : search;
-    if (!(reply instanceof Response)) throw reply;
+    if (reply === TIMEOUT) {
+      if (init?.signal) timers.get(init.signal)?.abort();
+      throw new Error("Request cancelled");
+    }
+    if (reply instanceof Error) throw reply;
     return reply;
   });
 }
@@ -27,16 +37,27 @@ const run = () => fetchLyrics(track, "Consuelo Velázquez", "", durationMs);
 
 beforeEach(() => {
   vi.mocked(fetch).mockReset();
+  timers.clear();
+  vi.spyOn(AbortSignal, "timeout").mockImplementation(() => {
+    const controller = new AbortController();
+    timers.set(controller.signal, controller);
+    return controller.signal;
+  });
+});
+
+afterEach(() => {
+  vi.restoreAllMocks();
 });
 
 describe("fetchLyrics: timeouts", () => {
-  it("every request carries an abort signal", async () => {
+  it("every request carries its own 120 s timeout", async () => {
     lrclib(json(fixtures.besameMucho.exact), json(fixtures.besameMucho.search));
     await run();
     expect(vi.mocked(fetch)).toHaveBeenCalledTimes(2);
     for (const [, init] of vi.mocked(fetch).mock.calls) {
       expect(init?.signal).toBeInstanceOf(AbortSignal);
     }
+    expect(vi.mocked(AbortSignal.timeout).mock.calls).toEqual([[120_000], [120_000]]);
   });
 
   it("a timed-out search after a plain exact hit still returns plain", async () => {
@@ -46,13 +67,18 @@ describe("fetchLyrics: timeouts", () => {
     expect(result.status === "plain" && result.lines[0]?.text).toBe("exact plain");
   });
 
-  it("a timed-out search after a 404 is a retryable failure", async () => {
+  it("a timed-out search after a 404 is a final failure", async () => {
     lrclib(status(404), timeout());
-    expect(await run()).toEqual({ status: "failed", retryable: true });
+    expect(await run()).toEqual({ status: "failed", retryable: false });
   });
 
-  it("a timed-out exact request is a retryable failure", async () => {
+  it("a timed-out exact request is a final failure", async () => {
     lrclib(timeout(), json([]));
+    expect(await run()).toEqual({ status: "failed", retryable: false });
+  });
+
+  it("a network error is retryable", async () => {
+    lrclib(networkError(), json([]));
     expect(await run()).toEqual({ status: "failed", retryable: true });
   });
 });
