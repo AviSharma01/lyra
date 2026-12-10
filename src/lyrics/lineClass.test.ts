@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { classifyLine, hasCollisionWord, isMostlyEnglish } from "./lineClass";
+import { classifyLine, hasCollisionWord, hasUnknownRun, isMostlyEnglish } from "./lineClass";
 
 describe("classifyLine: clearly English is skipped", () => {
   it.each([
@@ -93,5 +93,21 @@ describe("isMostlyEnglish", () => {
     "아파도 It's true", // not Latin script
   ])("%s is not", (line) => {
     expect(isMostlyEnglish(line)).toBe(false);
+  });
+});
+
+describe("hasUnknownRun", () => {
+  it("finds two different unknown words in a row", () => {
+    expect(hasUnknownRun("bami gipeo, I just wanna dance with you tonight")).toBe(true);
+  });
+
+  it.each([
+    "Rolling down the highway, feeling alive (skrrt)", // one unknown word
+    "I wanna dance with you tonight",
+    "oh oh yeah yeah", // vocables
+    "skrrt skrrt, I just wanna dance with you tonight", // repeated ad-lib, not distinct
+    "brr brr",
+  ])("%s has none", (line) => {
+    expect(hasUnknownRun(line)).toBe(false);
   });
 });

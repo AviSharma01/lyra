@@ -93,6 +93,20 @@ describe("planTranslation: foreign-song adjustments", () => {
     const plan = planTranslation(lines(...english));
     expect(plan.lineToId[2]).toBeNull();
   });
+
+  // 18 of 20 words known, so classifyLine alone skips it.
+  const longMixed =
+    "bami gipeo and I keep on dancing with you under the city lights until the morning comes for us again";
+
+  it("a long English line with a romanized run is sent as translate in a foreign song", () => {
+    const plan = planTranslation(lines(...foreign, longMixed));
+    expect(plan.items.find((i) => i.text === longMixed)?.cls).toBe("translate");
+  });
+
+  it("the same long line is skipped in an English song", () => {
+    const plan = planTranslation(lines(...english, longMixed));
+    expect(plan.lineToId[4]).toBeNull();
+  });
 });
 
 describe("chunkItems", () => {
@@ -245,6 +259,39 @@ describe("checkChunk", () => {
       p,
     );
     expect(r.failed).toEqual([item.id]);
+  });
+
+  const mixed = "bami gipeo, I just wanna dance with you tonight";
+
+  it("fails an unchanged line with a romanized run in a foreign song", () => {
+    const p = planTranslation(lines("geudae nae mam", mixed));
+    const item = p.items.find((i) => i.text === mixed)!;
+    const r = checkChunk(
+      p.items,
+      new Map([
+        [1, "T:1"],
+        [item.id, mixed],
+      ]),
+      p,
+    );
+    expect(r.failed).toEqual([item.id]);
+  });
+
+  it("accepts the same unchanged line in an English song", () => {
+    const p = planTranslation(
+      lines(
+        "I walk the empty road alone",
+        mixed,
+        "The night is cold and long",
+        "I keep waiting for the rain",
+        "We were running through the summer rain",
+      ),
+    );
+    const item = p.items.find((i) => i.text === mixed)!;
+    expect(item.cls).toBe("translate");
+    const r = checkChunk(p.items, new Map([[item.id, mixed]]), p);
+    expect(r.failed).toEqual([]);
+    expect(r.translations.has(item.id)).toBe(false);
   });
 
   it("flags a paraphrase of the neighbouring English line as shifted", () => {

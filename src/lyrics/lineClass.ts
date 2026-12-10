@@ -166,6 +166,20 @@ export function isMostlyEnglish(text: string): boolean {
   return tokens.length > 0 && known * 3 >= tokens.length * 2;
 }
 
+// Two different unknown words in a row look like a romanized clause, not a stray name or a
+// repeated ad-lib ("skrrt skrrt"). Only applied in foreign songs (translatePlan.ts).
+export function hasUnknownRun(text: string): boolean {
+  let run = 0;
+  let prev = "";
+  for (const t of lineTokens(text)) {
+    if (isVocable(t) || isEnglishWord(t)) run = 0;
+    else if (t !== prev) run++;
+    if (run >= 2) return true;
+    prev = t;
+  }
+  return false;
+}
+
 export function hasCollisionWord(text: string): boolean {
   return lineTokens(text).some((t) => COLLISION_WORDS.has(t));
 }

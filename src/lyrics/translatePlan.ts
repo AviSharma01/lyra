@@ -2,6 +2,7 @@ import { type LyricLine } from "./parseLrc";
 import {
   classifyLine,
   hasCollisionWord,
+  hasUnknownRun,
   isMostlyEnglish,
   lineTokens,
   type LineClass,
@@ -22,6 +23,8 @@ export interface TranslationPlan {
   context: string;
   // Source text of the lines just before and after each occurrence, for the shift check.
   neighbours: Map<number, string[]>;
+  // Passed the FOREIGN_SONG_SHARE rule; checkChunk is then stricter about unchanged answers.
+  foreign: boolean;
 }
 
 // At this share of "translate" lines the song counts as foreign.
@@ -35,21 +38,28 @@ const SHIFT_SIMILARITY = 0.5;
 const dedupeKey = (text: string) => text.trim().replace(/\s+/g, " ").toLowerCase();
 
 // In a foreign song a line made only of collision words ("Sun mere hum sang") is probably
-// romanized, so it is sent. In an English song short English lines are just English, and
-// sending them only risks a rephrase that shows the line twice.
-function classifySong(lines: LyricLine[], nonBlank: number[]): LineClass[] {
+// romanized, so it is sent, and a long English line hiding a romanized run is translated. In an
+// English song short English lines are just English, and sending them only risks a rephrase
+// that shows the line twice.
+function classifySong(
+  lines: LyricLine[],
+  nonBlank: number[],
+): { classes: LineClass[]; foreign: boolean } {
   const classes = lines.map((l) => (l.text.trim() === "" ? "skip" : classifyLine(l.text)));
   const translateCount = nonBlank.filter((i) => classes[i] === "translate").length;
   const foreign = translateCount > 0 && translateCount >= nonBlank.length * FOREIGN_SONG_SHARE;
-  return classes.map((c, i) => {
-    if (foreign) return c === "skip" && hasCollisionWord(lines[i].text) ? "short-english" : c;
-    return c === "short-english" ? "skip" : c;
+  const adjusted = classes.map((c, i): LineClass => {
+    if (!foreign) return c === "short-english" ? "skip" : c;
+    if (c !== "skip") return c;
+    if (hasUnknownRun(lines[i].text)) return "translate";
+    return hasCollisionWord(lines[i].text) ? "short-english" : c;
   });
+  return { classes: adjusted, foreign };
 }
 
 export function planTranslation(lines: LyricLine[]): TranslationPlan {
   const nonBlank = lines.flatMap((l, i) => (l.text.trim() === "" ? [] : [i]));
-  const classes = classifySong(lines, nonBlank);
+  const { classes, foreign } = classifySong(lines, nonBlank);
 
   const items: PlanItem[] = [];
   const idByKey = new Map<string, number>();
@@ -77,7 +87,7 @@ export function planTranslation(lines: LyricLine[]): TranslationPlan {
   });
 
   const context = nonBlank.map((i) => lines[i].text.trim()).join("\n");
-  return { items, lineToId, context, neighbours };
+  return { items, lineToId, context, neighbours, foreign };
 }
 
 export function expandTranslations(
@@ -127,9 +137,10 @@ export function checkChunk(
     }
     if (similarity(answer, item.text) >= NEAR_IDENTICAL) {
       // A line coming back unchanged is the model confirming it's English, so it shows once:
-      // short all-English lines, and sent lines that are mostly English words anyway.
-      // Anything else unchanged is untranslated.
-      if (item.cls === "translate" && !isMostlyEnglish(item.text)) failed.push(item.id);
+      // short all-English lines, and sent lines that are mostly English words anyway, unless a
+      // foreign song's line holds a romanized run. Anything else unchanged is untranslated.
+      const english = isMostlyEnglish(item.text) && !(plan.foreign && hasUnknownRun(item.text));
+      if (item.cls === "translate" && !english) failed.push(item.id);
       continue;
     }
     // Typical drift: the answer is a neighbouring line, often the English one, verbatim.

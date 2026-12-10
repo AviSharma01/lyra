@@ -56,6 +56,7 @@ describe("outcomeOf", () => {
     lineToId: [1, null, 2],
     context: "",
     neighbours: new Map([[1, ["I can't stop thinking about you every night"]]]),
+    foreign: true,
   };
   const [korean, english] = plan.items;
   const ask = (id: number, answer: string) => new Map([[id, answer]]);
