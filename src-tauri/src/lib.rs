@@ -363,8 +363,7 @@ pub fn run() {
             let immersive_ref = theme_immersive.clone();
 
             TrayIconBuilder::with_id("main")
-                .icon(circle_icon(22))
-                .icon_as_template(true)
+                .icon_templated(circle_icon(22))
                 .menu(&menu)
                 .show_menu_on_left_click(false)
                 .on_menu_event(move |app, event| match event.id.as_ref() {
