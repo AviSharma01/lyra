@@ -10,17 +10,8 @@ import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { runnerImport } from "vite";
 
-const DEFAULT_MODELS = [
-  "qwen2.5:7b",
-  "qwen2.5:14b",
-  "qwen3.5:9b",
-  "gemma4:12b",
-  "aya-expanse:8b",
-];
-const DB_PATH = join(
-  homedir(),
-  "Library/Application Support/com.avi.lyra/lyrics.db",
-);
+const DEFAULT_MODELS = ["qwen2.5:7b", "qwen2.5:14b", "qwen3.5:9b", "gemma4:12b", "aya-expanse:8b"];
+const DB_PATH = join(homedir(), "Library/Application Support/com.avi.lyra/lyrics.db");
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
 const EVAL_DIR = join(ROOT, "eval");
 
@@ -53,9 +44,7 @@ const outDir = join(EVAL_DIR, name);
 mkdirSync(outDir, { recursive: true });
 
 const ram = totalmem();
-console.log(
-  `RAM ${(ram / 2 ** 30).toFixed(0)} GB · ${songs.length} songs · ${models.join(", ")}`,
-);
+console.log(`RAM ${(ram / 2 ** 30).toFixed(0)} GB · ${songs.length} songs · ${models.join(", ")}`);
 console.log(`writing to ${outDir}`);
 
 const { module } = await runnerImport(join(ROOT, "scripts/eval/run.ts"), {

@@ -32,27 +32,17 @@ const NEAR_IDENTICAL = 0.8;
 // not a copy: the Phase 12b eval found real shifts at 0.56-0.75 and no false alarms above 0.5.
 const SHIFT_SIMILARITY = 0.5;
 
-const dedupeKey = (text: string) =>
-  text.trim().replace(/\s+/g, " ").toLowerCase();
+const dedupeKey = (text: string) => text.trim().replace(/\s+/g, " ").toLowerCase();
 
 // In a foreign song a line made only of collision words ("Sun mere hum sang") is probably
 // romanized, so it is sent. In an English song short English lines are just English, and
 // sending them only risks a rephrase that shows the line twice.
 function classifySong(lines: LyricLine[], nonBlank: number[]): LineClass[] {
-  const classes = lines.map((l) =>
-    l.text.trim() === "" ? "skip" : classifyLine(l.text),
-  );
-  const translateCount = nonBlank.filter(
-    (i) => classes[i] === "translate",
-  ).length;
-  const foreign =
-    translateCount > 0 &&
-    translateCount >= nonBlank.length * FOREIGN_SONG_SHARE;
+  const classes = lines.map((l) => (l.text.trim() === "" ? "skip" : classifyLine(l.text)));
+  const translateCount = nonBlank.filter((i) => classes[i] === "translate").length;
+  const foreign = translateCount > 0 && translateCount >= nonBlank.length * FOREIGN_SONG_SHARE;
   return classes.map((c, i) => {
-    if (foreign)
-      return c === "skip" && hasCollisionWord(lines[i].text)
-        ? "short-english"
-        : c;
+    if (foreign) return c === "skip" && hasCollisionWord(lines[i].text) ? "short-english" : c;
     return c === "short-english" ? "skip" : c;
   });
 }
@@ -94,18 +84,14 @@ export function expandTranslations(
   plan: TranslationPlan,
   translations: Map<number, string>,
 ): (string | null)[] {
-  return plan.lineToId.map((id) =>
-    id === null ? null : (translations.get(id) ?? null),
-  );
+  return plan.lineToId.map((id) => (id === null ? null : (translations.get(id) ?? null)));
 }
 
 // Evenly sized chunks near the target, so a 13-line song is 7 + 6 rather than 12 + 1.
 export function chunkItems<T>(items: T[]): T[][] {
   const count = Math.ceil(items.length / CHUNK_TARGET);
   const size = Math.ceil(items.length / count);
-  return Array.from({ length: count }, (_, i) =>
-    items.slice(i * size, (i + 1) * size),
-  );
+  return Array.from({ length: count }, (_, i) => items.slice(i * size, (i + 1) * size));
 }
 
 // Jaccard overlap of word sets; script-agnostic, so it also spots an echoed Hangul line.
@@ -143,15 +129,12 @@ export function checkChunk(
       // A line coming back unchanged is the model confirming it's English, so it shows once:
       // short all-English lines, and sent lines that are mostly English words anyway.
       // Anything else unchanged is untranslated.
-      if (item.cls === "translate" && !isMostlyEnglish(item.text))
-        failed.push(item.id);
+      if (item.cls === "translate" && !isMostlyEnglish(item.text)) failed.push(item.id);
       continue;
     }
     // Typical drift: the answer is a neighbouring line, often the English one, verbatim.
     if (
-      (plan.neighbours.get(item.id) ?? []).some(
-        (n) => similarity(answer, n) >= SHIFT_SIMILARITY,
-      )
+      (plan.neighbours.get(item.id) ?? []).some((n) => similarity(answer, n) >= SHIFT_SIMILARITY)
     ) {
       failed.push(item.id);
       shifted++;

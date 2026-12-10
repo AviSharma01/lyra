@@ -81,9 +81,7 @@ const COLLISION_WORDS = new Set(
 );
 
 // Compared after collapsing repeated letters, so "ooooh", "yeahhh" and "mmm" match.
-const VOCABLES = new Set(
-  "oh ah uh huh hey yeah ye na la da m hm woah whoa wo ha eh ay".split(" "),
-);
+const VOCABLES = new Set("oh ah uh huh hey yeah ye na la da m hm woah whoa wo ha eh ay".split(" "));
 
 // [stripped suffix, replacement] for regular inflections: loves, kisses, cries, loved, lived,
 // cried, falling, dancing, slowly.
@@ -104,9 +102,7 @@ const NON_LATIN_LETTER = /(?=\p{L})\P{Script=Latin}/u;
 
 let wordSet: Set<string> | null = null;
 function englishWords(): Set<string> {
-  wordSet ??= new Set(
-    wordListRaw.split("\n").filter((w) => w !== "" && !w.startsWith("#")),
-  );
+  wordSet ??= new Set(wordListRaw.split("\n").filter((w) => w !== "" && !w.startsWith("#")));
   return wordSet;
 }
 
@@ -143,13 +139,9 @@ function baseForms(word: string): string[] {
 
 function isEnglishWord(token: string): boolean {
   if (token.length <= 2) return SHORT_WORDS.has(token);
-  if (LYRIC_WORDS.has(token) || inList(token) || baseForms(token).some(inList))
-    return true;
+  if (LYRIC_WORDS.has(token) || inList(token) || baseForms(token).some(inList)) return true;
   // Dropped g, whose apostrophe the tokenizer already stripped: dancin' → dancing.
-  return (
-    token.endsWith("in") &&
-    [token + "g", ...baseForms(token + "g")].some(inList)
-  );
+  return token.endsWith("in") && [token + "g", ...baseForms(token + "g")].some(inList);
 }
 
 export function classifyLine(text: string): LineClass {
@@ -157,11 +149,7 @@ export function classifyLine(text: string): LineClass {
   if (tokens.length === 0 || tokens.every(isVocable)) return "skip";
   if (NON_LATIN_LETTER.test(text)) return "translate";
   const known = tokens.filter((t) => isVocable(t) || isEnglishWord(t)).length;
-  if (
-    tokens.length >= MIN_ENGLISH_TOKENS &&
-    known >= tokens.length * ENGLISH_RATIO
-  )
-    return "skip";
+  if (tokens.length >= MIN_ENGLISH_TOKENS && known >= tokens.length * ENGLISH_RATIO) return "skip";
   return known === tokens.length ? "short-english" : "translate";
 }
 

@@ -25,9 +25,7 @@ describe("parseNumberedResponse", () => {
   });
 
   it("ignores preamble and commentary lines without [[N]] marker", () => {
-    const m = parseNumberedResponse(
-      "Here are the translations:\n[[1]] Hello\n[[2]] World\nDone.",
-    );
+    const m = parseNumberedResponse("Here are the translations:\n[[1]] Hello\n[[2]] World\nDone.");
     expect(m.size).toBe(2);
     expect(m.get(1)).toBe("Hello");
     expect(m.get(2)).toBe("World");
@@ -93,7 +91,6 @@ describe("parseNumberedResponse", () => {
   });
 });
 
-
 // Invented romanized-style lines: every word is unknown, so each one is "translate".
 const romanized = (n: number) => Array.from({ length: n }, (_, i) => `haneul${i + 1}eun bam`);
 
@@ -123,7 +120,9 @@ function mockModel(answer: (id: number, call: number) => string | null = (id) =>
 describe("translateSong", () => {
   it("never calls the model for an all-English song", async () => {
     const { callModel, prompts } = mockModel();
-    const t = await translateSong(lines("I wanna stay with you tonight", "oh oh oh", ""), { callModel });
+    const t = await translateSong(lines("I wanna stay with you tonight", "oh oh oh", ""), {
+      callModel,
+    });
     expect(prompts).toHaveLength(0);
     expect(t).toEqual({ kind: "translated", perLine: [null, null, null], cacheable: true });
   });
@@ -153,7 +152,11 @@ describe("translateSong", () => {
     const t = await translateSong(lines(...song), { callModel });
     expect(prompts).toHaveLength(2);
     expect(requestedIds(prompts[1])).toEqual([3, 4]);
-    expect(t).toEqual({ kind: "translated", perLine: ["T:1", "T:2", "T:3", "T:4", "T:5"], cacheable: true });
+    expect(t).toEqual({
+      kind: "translated",
+      perLine: ["T:1", "T:2", "T:3", "T:4", "T:5"],
+      cacheable: true,
+    });
   });
 
   it("a line still failing after its one retry shows original only", async () => {
@@ -185,7 +188,9 @@ describe("translateSong", () => {
     });
 
     it("one shifted line is retried on its own", async () => {
-      const { callModel, prompts } = mockModel((id, call) => (call === 1 && id === 2 ? english : `T:${id}`));
+      const { callModel, prompts } = mockModel((id, call) =>
+        call === 1 && id === 2 ? english : `T:${id}`,
+      );
       await translateSong(lines(...song), { callModel });
       expect(requestedIds(prompts[1])).toEqual([2]);
     });
@@ -222,12 +227,16 @@ describe("translateSong", () => {
     };
 
     it("fails when the first call throws", async () => {
-      const t = await translateSong(lines(...romanized(3)), { callModel: failing(1, mockModel().callModel) });
+      const t = await translateSong(lines(...romanized(3)), {
+        callModel: failing(1, mockModel().callModel),
+      });
       expect(t).toEqual({ kind: "failed" });
     });
 
     it("keeps earlier chunks when a later chunk throws, but does not cache", async () => {
-      const t = await translateSong(lines(...romanized(13)), { callModel: failing(2, mockModel().callModel) });
+      const t = await translateSong(lines(...romanized(13)), {
+        callModel: failing(2, mockModel().callModel),
+      });
       expect(t.kind).toBe("translated");
       if (t.kind !== "translated") return;
       expect(t.perLine.slice(0, 7).every((x) => x !== null)).toBe(true);
@@ -261,7 +270,10 @@ describe("translateSong", () => {
         }
         return "[[1]] T:1";
       };
-      const t = await translateSong(lines(...romanized(2)), { callModel, signal: controller.signal });
+      const t = await translateSong(lines(...romanized(2)), {
+        callModel,
+        signal: controller.signal,
+      });
       expect(t).toEqual({ kind: "failed" });
     });
   });

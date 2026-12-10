@@ -71,13 +71,21 @@ describe("manual no-lyrics override", () => {
   });
 
   it("replaces a cached lyrics entry for the same song", async () => {
-    await cacheSet(key, { lines: [{ timeMs: 0, text: "Besame" }], perLine: ["Kiss me"], plain: true });
+    await cacheSet(key, {
+      lines: [{ timeMs: 0, text: "Besame" }],
+      perLine: ["Kiss me"],
+      plain: true,
+    });
     await cacheSet(key, noLyricsEntry());
     expect((await cacheGet(key))?.instrumental).toBe(true);
   });
 
   it("reads existing lyrics entries as not overridden", async () => {
-    await cacheSet(key, { lines: [{ timeMs: 0, text: "Besame" }], perLine: ["Kiss me"], plain: true });
+    await cacheSet(key, {
+      lines: [{ timeMs: 0, text: "Besame" }],
+      perLine: ["Kiss me"],
+      plain: true,
+    });
     const read = await cacheGet(key);
     expect(read?.instrumental).toBe(false);
     expect(read?.plain).toBe(true);

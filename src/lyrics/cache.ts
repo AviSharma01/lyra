@@ -49,10 +49,9 @@ export async function getDb() {
 export async function cacheGet(key: string): Promise<CachedEntry | null> {
   try {
     const conn = await getDb();
-    const rows = await conn.select<CacheRow[]>(
-      "SELECT data FROM cached_lyrics WHERE key = ?",
-      [key],
-    );
+    const rows = await conn.select<CacheRow[]>("SELECT data FROM cached_lyrics WHERE key = ?", [
+      key,
+    ]);
     if (rows.length === 0) return null;
     const raw = JSON.parse(rows[0].data) as Record<string, unknown>;
     // Old entries stored `translations: string[]`; new shape uses `perLine: (string|null)[]`.

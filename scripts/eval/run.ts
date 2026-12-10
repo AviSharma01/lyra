@@ -40,7 +40,10 @@ async function post<T>(path: string, body: unknown): Promise<T> {
 }
 
 // The app's ollamaChat body, plus think:false so thinking models answer directly.
-async function chat(model: string, { system, user }: ModelPrompt): Promise<ChatResponse["message"]> {
+async function chat(
+  model: string,
+  { system, user }: ModelPrompt,
+): Promise<ChatResponse["message"]> {
   const data = await post<ChatResponse>("/api/chat", {
     model,
     messages: [
@@ -68,13 +71,23 @@ function recorder(model: string, calls: Call[]): CallModel {
       calls.push({ user: prompt.user, response: content, thinking, seconds: since(start) });
       return content;
     } catch (err) {
-      calls.push({ user: prompt.user, response: "", thinking: "", seconds: since(start), error: String(err) });
+      calls.push({
+        user: prompt.user,
+        response: "",
+        thinking: "",
+        seconds: since(start),
+        error: String(err),
+      });
       throw err;
     }
   };
 }
 
-async function runModel(model: string, songs: EvalSong[], log: EvalOptions["log"]): Promise<ModelRun> {
+async function runModel(
+  model: string,
+  songs: EvalSong[],
+  log: EvalOptions["log"],
+): Promise<ModelRun> {
   log(`${model}: loading`);
   const loadStart = performance.now();
   await chat(model, { system: "Reply with one word.", user: "Hi" });
@@ -99,12 +112,21 @@ async function runModel(model: string, songs: EvalSong[], log: EvalOptions["log"
 function writeOutputs(runs: ModelRun[], { title, write }: EvalOptions): string {
   const evals = evaluate(runs);
   write("report.html", renderHtml(evals, title));
-  write("scores.json", JSON.stringify(evals.map(({ summary, gate }) => ({ summary, gate })), null, 2));
+  write(
+    "scores.json",
+    JSON.stringify(
+      evals.map(({ summary, gate }) => ({ summary, gate })),
+      null,
+      2,
+    ),
+  );
   const judge = renderJudge(evals, Math.random);
   write("judge.md", judge.markdown);
   write("judge-key.json", JSON.stringify(judge.key, null, 2));
   const calls = runs.flatMap((r) =>
-    r.songs.flatMap((s) => s.calls.map((c) => JSON.stringify({ model: r.model, song: s.key, ...c }))),
+    r.songs.flatMap((s) =>
+      s.calls.map((c) => JSON.stringify({ model: r.model, song: s.key, ...c })),
+    ),
   );
   write("calls.jsonl", calls.join("\n") + "\n");
   return renderTerminal(evals);

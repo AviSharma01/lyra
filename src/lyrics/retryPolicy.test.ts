@@ -3,13 +3,11 @@ import { isRetryableStatus, parseRetryAfter, retryDelay } from "./retryPolicy";
 
 describe("isRetryableStatus", () => {
   it("retries 429 and 5xx", () => {
-    for (const s of [429, 500, 502, 503, 504])
-      expect(isRetryableStatus(s)).toBe(true);
+    for (const s of [429, 500, 502, 503, 504]) expect(isRetryableStatus(s)).toBe(true);
   });
 
   it("treats other statuses as final", () => {
-    for (const s of [400, 401, 403, 404, 422])
-      expect(isRetryableStatus(s)).toBe(false);
+    for (const s of [400, 401, 403, 404, 422]) expect(isRetryableStatus(s)).toBe(false);
   });
 });
 

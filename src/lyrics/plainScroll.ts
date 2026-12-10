@@ -19,7 +19,12 @@ export function displayProgress(s: PlainScroll, key: string, auto: number): numb
 
 // Clamped here, not only on display, so scrolling past an end leaves no hidden excess
 // that auto-scroll would first have to eat through.
-export function applyScroll(s: PlainScroll, key: string, auto: number, deltaP: number): PlainScroll {
+export function applyScroll(
+  s: PlainScroll,
+  key: string,
+  auto: number,
+  deltaP: number,
+): PlainScroll {
   return {
     key,
     offset: s.key === key ? s.offset : 0,

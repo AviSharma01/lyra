@@ -15,17 +15,9 @@ function lines(...texts: string[]): LyricLine[] {
 describe("planTranslation: dedupe", () => {
   it("a repeated chorus line gets one id and shares its translation", () => {
     const plan = planTranslation(
-      lines(
-        "saranghae neol",
-        "geudae nae mam",
-        "saranghae neol",
-        "saranghae neol",
-      ),
+      lines("saranghae neol", "geudae nae mam", "saranghae neol", "saranghae neol"),
     );
-    expect(plan.items.map((i) => i.text)).toEqual([
-      "saranghae neol",
-      "geudae nae mam",
-    ]);
+    expect(plan.items.map((i) => i.text)).toEqual(["saranghae neol", "geudae nae mam"]);
     expect(plan.lineToId).toEqual([1, 2, 1, 1]);
     const perLine = expandTranslations(
       plan,
@@ -44,38 +36,24 @@ describe("planTranslation: dedupe", () => {
   });
 
   it("blank and clearly English lines are not sent and expand to null", () => {
-    const plan = planTranslation(
-      lines("", "geudae nae mam", "I wanna stay with you tonight", "♪"),
-    );
+    const plan = planTranslation(lines("", "geudae nae mam", "I wanna stay with you tonight", "♪"));
     expect(plan.items.map((i) => i.text)).toEqual(["geudae nae mam"]);
     expect(plan.lineToId).toEqual([null, 1, null, null]);
-    expect(expandTranslations(plan, new Map([[1, "T:1"]]))).toEqual([
-      null,
-      "T:1",
-      null,
-      null,
-    ]);
+    expect(expandTranslations(plan, new Map([[1, "T:1"]]))).toEqual([null, "T:1", null, null]);
   });
 
   it("a translation missing for an id expands to null", () => {
     const plan = planTranslation(lines("geudae nae mam", "nunmuri nalyeo"));
-    expect(expandTranslations(plan, new Map([[2, "T:2"]]))).toEqual([
-      null,
-      "T:2",
-    ]);
+    expect(expandTranslations(plan, new Map([[2, "T:2"]]))).toEqual([null, "T:2"]);
   });
 
   it("context holds every non-blank line in order, English included", () => {
-    const plan = planTranslation(
-      lines("geudae nae mam", "", "I wanna stay with you tonight"),
-    );
+    const plan = planTranslation(lines("geudae nae mam", "", "I wanna stay with you tonight"));
     expect(plan.context).toBe("geudae nae mam\nI wanna stay with you tonight");
   });
 
   it("an all-English song sends nothing", () => {
-    const plan = planTranslation(
-      lines("I wanna stay with you tonight", "Hold on", "oh oh oh"),
-    );
+    const plan = planTranslation(lines("I wanna stay with you tonight", "Hold on", "oh oh oh"));
     expect(plan.items).toEqual([]);
   });
 });
@@ -98,9 +76,7 @@ describe("planTranslation: foreign-song adjustments", () => {
 
   it("a collision-only line is sent as short-english in a foreign song", () => {
     const plan = planTranslation(lines(...foreign));
-    expect(plan.items.find((i) => i.text === "Sun mere hum sang")?.cls).toBe(
-      "short-english",
-    );
+    expect(plan.items.find((i) => i.text === "Sun mere hum sang")?.cls).toBe("short-english");
   });
 
   it("the same line is skipped in an English song", () => {
@@ -110,9 +86,7 @@ describe("planTranslation: foreign-song adjustments", () => {
 
   it("short-english lines are sent in a foreign song", () => {
     const plan = planTranslation(lines(...foreign, "Hold on"));
-    expect(plan.items.find((i) => i.text === "Hold on")?.cls).toBe(
-      "short-english",
-    );
+    expect(plan.items.find((i) => i.text === "Hold on")?.cls).toBe("short-english");
   });
 
   it("short-english lines are skipped in an English song", () => {
@@ -136,12 +110,7 @@ describe("chunkItems", () => {
 
   it("keeps order, so chunk 2 carries the following global ids", () => {
     const plan = planTranslation(
-      lines(
-        ...Array.from(
-          { length: 13 },
-          (_, i) => `geudae nae mam ${"ga".repeat(i + 1)}`,
-        ),
-      ),
+      lines(...Array.from({ length: 13 }, (_, i) => `geudae nae mam ${"ga".repeat(i + 1)}`)),
     );
     const chunks = chunkItems(plan.items);
     expect(chunks[1].map((i) => i.id)).toEqual([8, 9, 10, 11, 12, 13]);
@@ -170,8 +139,7 @@ describe("checkChunk", () => {
       "harui kkeut",
     ),
   );
-  const ids = (texts: string[]) =>
-    texts.map((t) => plan.items.find((i) => i.text === t)!.id);
+  const ids = (texts: string[]) => texts.map((t) => plan.items.find((i) => i.text === t)!.id);
 
   it("accepts good answers", () => {
     const r = checkChunk(
@@ -218,9 +186,7 @@ describe("checkChunk", () => {
 
   it("accepts an unchanged short-english line as English, not a failure", () => {
     const p = planTranslation(lines("tum hi ho meri jaan", "Hold on"));
-    const [shortId] = p.items
-      .filter((i) => i.cls === "short-english")
-      .map((i) => i.id);
+    const [shortId] = p.items.filter((i) => i.cls === "short-english").map((i) => i.id);
     const r = checkChunk(
       p.items,
       new Map([

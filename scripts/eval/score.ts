@@ -1,8 +1,5 @@
 import { type LyricLine } from "../../src/lyrics/parseLrc";
-import {
-  parseNumberedResponse,
-  type SongTranslation,
-} from "../../src/lyrics/translate";
+import { parseNumberedResponse, type SongTranslation } from "../../src/lyrics/translate";
 import {
   checkChunk,
   planTranslation,

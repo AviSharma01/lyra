@@ -10,13 +10,11 @@ import {
 } from "./translatePlan";
 
 export type TranslationResult =
-  | { kind: "translated"; perLine: (string | null)[] }
-  | { kind: "failed" };
+  { kind: "translated"; perLine: (string | null)[] } | { kind: "failed" };
 
 // cacheable: every chunk finished and few enough lines ended untranslated.
 export type SongTranslation =
-  | { kind: "translated"; perLine: (string | null)[]; cacheable: boolean }
-  | { kind: "failed" };
+  { kind: "translated"; perLine: (string | null)[]; cacheable: boolean } | { kind: "failed" };
 
 // Pure: parse the model's response into a Map from 1-based subset line number to translation.
 // [[N]] markers are the transport; any line without one is ignored (preamble / commentary).
@@ -126,7 +124,11 @@ async function translateChunk(
   signal?: AbortSignal,
 ): Promise<{ translations: Map<number, string>; failed: number }> {
   const ask = async (items: PlanItem[], hint = "") =>
-    checkChunk(items, parseNumberedResponse(await callModel(buildPrompt(plan, items, hint), signal)), plan);
+    checkChunk(
+      items,
+      parseNumberedResponse(await callModel(buildPrompt(plan, items, hint), signal)),
+      plan,
+    );
 
   const first = await ask(chunk);
   if (first.failed.length === 0) return { translations: first.translations, failed: 0 };
@@ -134,7 +136,10 @@ async function translateChunk(
   const wholeChunk = first.shifted >= SHIFTED_CHUNK;
   let retry: ChunkCheck;
   try {
-    retry = await ask(wholeChunk ? chunk : chunk.filter((item) => first.failed.includes(item.id)), RETRY_HINT);
+    retry = await ask(
+      wholeChunk ? chunk : chunk.filter((item) => first.failed.includes(item.id)),
+      RETRY_HINT,
+    );
   } catch (err) {
     if (signal?.aborted) throw err;
     // The first answers already passed their checks; only the retried lines are lost.

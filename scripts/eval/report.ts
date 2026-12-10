@@ -82,11 +82,16 @@ function songSection(evals: ModelEval[], index: number): string {
     .join(" · ");
   const rows = analysis.items.map((r, i) => [
     String(r.item.id),
-    escapeHtml(r.item.text) + (r.occurrences > 1 ? ` <span class="dim">×${r.occurrences}</span>` : ""),
+    escapeHtml(r.item.text) +
+      (r.occurrences > 1 ? ` <span class="dim">×${r.occurrences}</span>` : ""),
     ...evals.map(({ songs }) => cell(songs[index].analysis.items[i])),
   ]);
   if (analysis.englishNotSent > 0)
-    rows.push(["", `<span class="dim">${analysis.englishNotSent} English lines not sent</span>`, ...evals.map(() => "")]);
+    rows.push([
+      "",
+      `<span class="dim">${analysis.englishNotSent} English lines not sent</span>`,
+      ...evals.map(() => ""),
+    ]);
   return (
     `<h2 dir="auto">${escapeHtml(run.key)} <span class="dim">${escapeHtml(run.label)}</span></h2>` +
     `<p class="dim">${meta}</p>` +
@@ -137,7 +142,10 @@ export function renderHtml(evals: ModelEval[], title: string): string {
 <html><head><meta charset="utf-8"><title>${escapeHtml(title)}</title><style>${STYLE}</style></head>
 <body>
 <h1>${escapeHtml(title)}</h1>
-${table(SUMMARY_HEADER, summaryRows(evals).map((r) => r.map(escapeHtml)))}
+${table(
+  SUMMARY_HEADER,
+  summaryRows(evals).map((r) => r.map(escapeHtml)),
+)}
 <p class="dim">Marks: ⚠ shift-flagged · = returned unchanged · ↺ final answer came from the retry · ∅ ended untranslated.</p>
 ${scanSection(evals)}
 ${songs}

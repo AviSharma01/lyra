@@ -8,12 +8,10 @@ vi.mock("./lookupLog", () => ({ writeLookupLog: vi.fn() }));
 
 type Reply = Response | DOMException;
 
-const json = (body: unknown) =>
-  new Response(JSON.stringify(body), { status: 200 });
+const json = (body: unknown) => new Response(JSON.stringify(body), { status: 200 });
 const status = (code: number, headers: Record<string, string> = {}) =>
   new Response(null, { status: code, headers });
-const timeout = () =>
-  new DOMException("The operation timed out.", "TimeoutError");
+const timeout = () => new DOMException("The operation timed out.", "TimeoutError");
 
 // Routes /api/get and /api/search to canned replies; anything but a Response is thrown.
 function lrclib(exact: Reply, search: Reply): void {
@@ -45,9 +43,7 @@ describe("fetchLyrics: timeouts", () => {
     lrclib(json(fixtures.besameMucho.exact), timeout());
     const result = await run();
     expect(result.status).toBe("plain");
-    expect(result.status === "plain" && result.lines[0]?.text).toBe(
-      "exact plain",
-    );
+    expect(result.status === "plain" && result.lines[0]?.text).toBe("exact plain");
   });
 
   it("a timed-out search after a 404 is a retryable failure", async () => {

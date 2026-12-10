@@ -117,7 +117,8 @@ async function lookup(
     } else if (exactRes.status !== 404) {
       // 404 = normal no-exact-match signal; anything else is a server error.
       trace.reason = "http_error";
-      if (import.meta.env.DEV) console.log(`[lyrics] non-404 from /api/get; failing (${Date.now() - start}ms total)`);
+      if (import.meta.env.DEV)
+        console.log(`[lyrics] non-404 from /api/get; failing (${Date.now() - start}ms total)`);
       return httpFailure(exactRes);
     }
 
@@ -149,7 +150,8 @@ async function lookup(
   } catch (err) {
     trace.reason = "threw";
     trace.detail.error = String(err);
-    if (import.meta.env.DEV) console.log(`[lyrics] fetch threw: ${err} (${Date.now() - start}ms elapsed)`);
+    if (import.meta.env.DEV)
+      console.log(`[lyrics] fetch threw: ${err} (${Date.now() - start}ms elapsed)`);
     // A timeout or network error: worth another attempt.
     return { status: "failed", retryable: true };
   }

@@ -38,7 +38,11 @@ async function scriptedRun(
 describe("sentIds", () => {
   it("reads the numbered lines only, not the context or the retry hint", () => {
     const plan = planTranslation(lines("neoreul bogo sipeo", "nae maeumi apa"));
-    const user = buildPrompt(plan, plan.items, "\n\nReturn ONLY lines of the form [[N]] translation.").user;
+    const user = buildPrompt(
+      plan,
+      plan.items,
+      "\n\nReturn ONLY lines of the form [[N]] translation.",
+    ).user;
     expect(sentIds(user)).toEqual([1, 2]);
   });
 });
@@ -164,7 +168,9 @@ describe("gate", () => {
   const baseline = summary({ model: "qwen2.5:7b" });
 
   it("passes a model within every limit", () => {
-    expect(gate(summary({ firstReturned: 95, unchanged: 10, medianSeconds: 20 }), baseline)).toEqual({
+    expect(
+      gate(summary({ firstReturned: 95, unchanged: 10, medianSeconds: 20 }), baseline),
+    ).toEqual({
       pass: true,
       reasons: [],
     });

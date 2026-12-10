@@ -30,7 +30,9 @@ async function modelRun(model: string, tag: string): Promise<ModelRun> {
 
 describe("escapeHtml", () => {
   it("escapes markup characters", () => {
-    expect(escapeHtml(`<b>"Tom" & Jerry</b>`)).toBe("&lt;b&gt;&quot;Tom&quot; &amp; Jerry&lt;/b&gt;");
+    expect(escapeHtml(`<b>"Tom" & Jerry</b>`)).toBe(
+      "&lt;b&gt;&quot;Tom&quot; &amp; Jerry&lt;/b&gt;",
+    );
   });
 });
 

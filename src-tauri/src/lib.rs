@@ -5,14 +5,14 @@ mod spotify_web;
 use window_vibrancy::{apply_vibrancy, NSVisualEffectMaterial};
 
 use std::sync::Mutex;
-use tauri_plugin_autostart::ManagerExt;
 use tauri::{
     menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem, Submenu},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
     Emitter, Manager,
 };
-use tauri_plugin_store::StoreExt;
+use tauri_plugin_autostart::ManagerExt;
 use tauri_plugin_positioner::{Position, WindowExt};
+use tauri_plugin_store::StoreExt;
 
 // Last known "Title · Artist" string; None when nothing is playing.
 // Written by the poll thread, read by toggle_window for immediate tray updates.
@@ -25,7 +25,10 @@ fn truncate_for_tray(s: &str, max_chars: usize) -> String {
     if chars.len() <= max_chars {
         s.to_string()
     } else {
-        chars[..max_chars.saturating_sub(1)].iter().collect::<String>() + "…"
+        chars[..max_chars.saturating_sub(1)]
+            .iter()
+            .collect::<String>()
+            + "…"
     }
 }
 
@@ -37,7 +40,9 @@ fn apply_tray_title<R: tauri::Runtime>(
     full_text: Option<&str>,
     window_visible: bool,
 ) {
-    let Some(tray) = app.tray_by_id("main") else { return };
+    let Some(tray) = app.tray_by_id("main") else {
+        return;
+    };
     if window_visible || full_text.is_none() {
         // None is a no-op in tray-icon's macOS impl; empty string actually clears the title.
         let _ = tray.set_title(Some(""));
@@ -155,7 +160,8 @@ fn start_poll<R: tauri::Runtime>(
         }
 
         // Guard against empty track (Spotify running but no track loaded → stray " · ").
-        let full_text: Option<String> = state.as_ref()
+        let full_text: Option<String> = state
+            .as_ref()
             .filter(|s| !s.track.is_empty())
             .map(|s| format!("{} · {}", s.track, s.artist));
 
