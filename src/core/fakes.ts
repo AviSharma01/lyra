@@ -1,6 +1,7 @@
 // Test fakes for the core's adapters. Not imported by app code.
 import type { LyricsResult } from "../lyrics/fetchLyrics";
 import type { CachedEntry } from "../lyrics/cacheEntry";
+import type { CallModel, ModelPrompt } from "../lyrics/translate";
 import type { Clock, LyricCache, TrackRequest } from "./adapters";
 
 // Lets pending promise callbacks run; a macrotask comes after every queued microtask.
@@ -99,4 +100,51 @@ export function fakeCache(): LyricCache & { entries: Map<string, CachedEntry> } 
       entries.delete(key);
     },
   };
+}
+
+const NUMBERED = "Translate only these numbered lines:\n";
+
+const requestedIds = (prompt: ModelPrompt): number[] =>
+  [...(prompt.user.split(NUMBERED)[1] ?? "").matchAll(/^\[\[(\d+)\]\]/gm)].map((m) => Number(m[1]));
+
+// Answers every numbered line with answer(id), "T:<id>" by default. hold() makes calls wait
+// until releaseOne(); down makes them fail like Ollama being off. An abort fails the call.
+export function fakeModel() {
+  const prompts: ModelPrompt[] = [];
+  const held: (() => void)[] = [];
+  const model = {
+    prompts,
+    holding: false,
+    down: false,
+    aborts: 0,
+    answer: (id: number) => `T:${id}`,
+    callModel: ((prompt, signal) =>
+      new Promise<string>((resolve, reject) => {
+        prompts.push(prompt);
+        const reply = () => {
+          if (model.down) reject(new Error("Ollama down"));
+          else
+            resolve(
+              requestedIds(prompt)
+                .map((id) => `[[${id}]] ${model.answer(id)}`)
+                .join("\n"),
+            );
+        };
+        signal?.addEventListener("abort", () => {
+          model.aborts++;
+          reject(new Error("aborted"));
+        });
+        if (model.holding) held.push(reply);
+        else reply();
+      })) as CallModel,
+    hold() {
+      model.holding = true;
+    },
+    releaseOne() {
+      const reply = held.shift();
+      if (!reply) throw new Error("no held model call");
+      reply();
+    },
+  };
+  return model;
 }
