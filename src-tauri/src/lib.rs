@@ -208,6 +208,17 @@ fn set_song_menu(
     let _ = menu.retranslate.set_enabled(retranslate_enabled);
 }
 
+// "Open Spotify" on the panel's Nothing playing screen. `open -b` needs no Automation
+// permission; waited on in a thread so the command returns at once and leaves no zombie.
+#[tauri::command]
+fn open_spotify() {
+    std::thread::spawn(|| {
+        let _ = std::process::Command::new("open")
+            .args(["-b", "com.spotify.client"])
+            .status();
+    });
+}
+
 // Single source of truth for window bounds (logical pixels). Matches tauri.conf.json.
 const MAX_WIDTH: u32 = 360;
 const MAX_HEIGHT: u32 = 560;
@@ -441,7 +452,7 @@ pub fn run() {
 
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![set_song_menu])
+        .invoke_handler(tauri::generate_handler![set_song_menu, open_spotify])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
 }

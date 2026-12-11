@@ -1,3 +1,5 @@
+@import "./ui/tokens.css";
+
 * {
   margin: 0;
   padding: 0;
@@ -12,28 +14,32 @@ body,
   background: transparent;
 }
 
+/* The surface: a size container named "lyra", so the shared views adapt to it, not the window.
+   Later hosts (notch, menu dropdown) set the same container name. */
 .panel {
+  container: lyra / size;
   width: 100%;
   height: 100vh;
   /* Transparent so native vibrancy shows through. */
   background: transparent;
-  border-radius: 14px;
+  border-radius: var(--radius-panel);
   display: flex;
   flex-direction: column;
   align-items: center;
   overflow: hidden;
-  gap: 16px;
+  gap: var(--space-lg);
   position: relative;
+  font-family: var(--font);
 }
 
-/* Dark scrim over the frost — adds contrast without replacing vibrancy.
-   Adjust alpha (0.0–0.35) if lyrics need more or less contrast against the blur. */
-.panel[data-theme="minimal"]::before {
+/* Dark scrim over the frost (or the blurred cover): contrast without replacing vibrancy.
+   Its strength is the theme's --scrim. */
+.panel::before {
   content: "";
   position: absolute;
   inset: 0;
-  border-radius: 14px;
-  background: rgba(0, 0, 0, 0.18);
+  border-radius: var(--radius-panel);
+  background: var(--scrim);
   pointer-events: none;
   z-index: 0;
 }
@@ -55,8 +61,8 @@ body,
   height: 100%;
   object-fit: cover;
   object-position: center;
-  filter: blur(28px);
-  transform: scale(1.12);
+  filter: blur(var(--backing-blur));
+  transform: scale(var(--backing-scale));
   pointer-events: none;
   -webkit-user-drag: none;
   user-select: none;
@@ -68,199 +74,31 @@ body,
   z-index: 0;
 }
 
-/* Scrim over the blurred cover. Heavier than minimal — tuned for bright/busy covers. */
+/* Above the backing in immersive; in minimal there is no backing, so this changes nothing. */
 .panel[data-theme="immersive"]::before {
-  content: "";
-  position: absolute;
-  inset: 0;
-  border-radius: 14px;
-  background: rgba(0, 0, 0, 0.5);
-  pointer-events: none;
   z-index: 1;
 }
 
-.panel-drag-spacer {
-  height: 12px;
+/* ── Drag regions ── */
+
+.grab-strip {
+  height: var(--drag-strip);
   flex-shrink: 0;
   width: 100%;
-}
-
-/* ── No-Spotify / loading states ── */
-
-.status-text {
-  font-size: 14px;
-  color: rgba(255, 255, 255, 0.45);
-  font-family: -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;
-  text-align: center;
-  padding: 0 28px;
-}
-
-/* ── Compact track header ── */
-
-.track-header {
-  width: 100%;
-  padding: 0 16px 0 16px;
   display: flex;
-  flex-direction: column;
-  gap: 8px;
-  flex-shrink: 0;
-}
-
-/* Row: thumbnail + title/artist side by side */
-.track-info-row {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  min-width: 0;
-}
-
-.track-art {
-  width: 36px;
-  height: 36px;
-  border-radius: 5px;
-  object-fit: cover;
-  flex-shrink: 0;
-  display: block;
-}
-
-.track-meta {
-  font-size: 11px;
-  color: rgba(255, 255, 255, 0.75);
-  font-family: -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  min-width: 0;
-}
-
-.progress-bar {
-  width: 100%;
-  height: 2px;
-  background: rgba(255, 255, 255, 0.2);
-  border-radius: 1px;
-  overflow: hidden;
-}
-
-.progress-fill {
-  height: 100%;
-  background: rgba(255, 255, 255, 0.65);
-  border-radius: 1px;
-}
-
-/* ── Lyric area ── */
-
-.lyric-area {
-  width: 100%;
-  padding: 0 28px;
-  flex: 1;
-  min-height: 0;
-  overflow: hidden;
-  display: flex;
-  flex-direction: column;
-  gap: 20px; /* between-pair gap — must stay clearly larger than within-pair (4px) */
-}
-
-.lyric-area--status {
-  display: flex;
-  align-items: flex-start;
-  padding-top: 44px; /* aligns status text with where the current-line slot sits */
-}
-
-.lyric-status {
-  font-size: 13px;
-  color: rgba(255, 255, 255, 0.2);
-  font-family: -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;
-  font-style: italic;
-}
-
-/* ── Lyric lines ── */
-
-.lyric-slot {
-  height: 44px;
-}
-
-.lyric-line {
-  min-height: 44px;
-  overflow: hidden;
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
+  align-items: flex-end;
   justify-content: center;
-  gap: 4px; /* within-pair gap — intentionally smaller than between-pair (20px) */
-  cursor: default;
-  user-select: none;
 }
 
-/* Original text: small and dimmed when translation is present */
-.lyric-original {
-  font-size: 12px;
-  font-family: -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;
-  color: rgba(255, 255, 255, 0.45);
-  line-height: 1.3;
+.grab-handle {
+  width: var(--handle-w);
+  height: var(--handle-h);
+  border-radius: var(--radius-pill);
+  background: var(--c-handle);
 }
 
-/* When no translation has loaded yet, original gets full primary styling */
-.lyric-line .lyric-original:only-child {
-  font-size: 16px;
-  color: #fff;
-  line-height: 1.4;
-}
-
-.lyric-translation {
-  font-size: 16px;
-  font-family: -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;
-  color: #fff;
-  line-height: 1.5;
-}
-
-.lyric-line--current {
-  height: auto;
-  min-height: 44px;
-  overflow: visible;
-}
-
-.lyric-line--current .lyric-original {
-  font-size: 13px;
-  color: rgba(255, 255, 255, 0.6);
-}
-
-.lyric-line--current .lyric-original:only-child {
-  font-size: 19px;
-  font-weight: 600;
-  color: #fff;
-}
-
-.lyric-line--current .lyric-translation {
-  font-size: 19px;
-  font-weight: 600;
-}
-
-/* ── Plain (unsynced) lyrics ── */
-
-.lyric-area--plain {
-  position: relative;
-}
-
-/* Moved only by the transform PlainLyricList writes each frame; no transition, since the
-   frame loop already moves it smoothly. min-height keeps a short list from drifting down. */
-.plain-list {
-  position: absolute;
-  left: 28px;
-  right: 28px;
-  top: 0;
-  min-height: 100%;
-  will-change: transform;
-  display: flex;
-  flex-direction: column;
-  gap: 20px; /* same between-pair gap as the synced view */
-}
-
-.unsynced-badge {
+.panel-drag-spacer {
+  height: var(--drag-strip);
   flex-shrink: 0;
-  font-size: 10px;
-  font-family: -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;
-  color: rgba(255, 255, 255, 0.55);
-  border: 1px solid rgba(255, 255, 255, 0.25);
-  border-radius: 4px;
-  padding: 1px 5px;
+  width: 100%;
 }

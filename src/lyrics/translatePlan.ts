@@ -97,6 +97,15 @@ export function expandTranslations(
   return plan.lineToId.map((id) => (id === null ? null : (translations.get(id) ?? null)));
 }
 
+// Lines that will get a translation of their own: "translate" lines in a foreign song. A view
+// holds their place with a placeholder so nothing jumps when the translation lands.
+export function expectedTranslations(lines: LyricLine[]): boolean[] {
+  const plan = planTranslation(lines);
+  return plan.lineToId.map(
+    (id) => plan.foreign && id !== null && plan.items[id - 1].cls === "translate",
+  );
+}
+
 // Evenly sized chunks near the target, so a 13-line song is 7 + 6 rather than 12 + 1.
 export function chunkItems<T>(items: T[]): T[][] {
   const count = Math.ceil(items.length / CHUNK_TARGET);

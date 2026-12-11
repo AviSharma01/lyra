@@ -24,7 +24,8 @@ export interface PlaybackTick {
 
 export type LyricsState =
   | { status: "idle" | "fetching" | "slow" | "retrying" | "none" | "instrumental" | "failed" }
-  | { status: "ready"; synced: boolean; lines: LyricLine[] };
+  // expected: per line, whether a translation is on its way (expectedTranslations).
+  | { status: "ready"; synced: boolean; lines: LyricLine[]; expected: boolean[] };
 
 export interface TranslationState {
   status: "none" | "translating" | "done" | "failed";

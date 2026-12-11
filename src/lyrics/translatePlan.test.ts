@@ -3,6 +3,7 @@ import {
   checkChunk,
   chunkItems,
   expandTranslations,
+  expectedTranslations,
   planTranslation,
   similarity,
 } from "./translatePlan";
@@ -324,5 +325,27 @@ describe("checkChunk", () => {
       plan,
     );
     expect([...r.translations.keys()]).toEqual([1]);
+  });
+});
+
+describe("expectedTranslations", () => {
+  it("marks the translate lines of a foreign song, not blanks or English", () => {
+    expect(
+      expectedTranslations(lines("saranghae neol", "", "geudae nae mam", "I love you so much")),
+    ).toEqual([true, false, true, false]);
+  });
+
+  it("is all false in an English song, even for a stray foreign line", () => {
+    expect(
+      expectedTranslations(
+        lines(
+          "I walk the line tonight",
+          "you know I need you here",
+          "under the city lights",
+          "saranghae neol",
+          "hold me close and never let go",
+        ),
+      ),
+    ).toEqual([false, false, false, false, false]);
   });
 });

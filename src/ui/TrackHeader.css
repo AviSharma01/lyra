@@ -1,0 +1,97 @@
+.track-header {
+  width: 100%;
+  padding: 0 var(--space-header-x);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-sm);
+  flex-shrink: 0;
+}
+
+.track-row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-md);
+  min-width: 0;
+}
+
+.track-art {
+  width: var(--art-full);
+  height: var(--art-full);
+  border-radius: var(--radius-art);
+  object-fit: cover;
+  flex-shrink: 0;
+  display: block;
+}
+
+.track-text {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-xs);
+}
+
+.track-title,
+.track-artist {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  line-height: var(--lh-tight);
+}
+
+.track-title {
+  font-size: var(--fs-title);
+  font-weight: var(--fw-medium);
+  color: var(--c-title);
+}
+
+.track-artist {
+  font-size: var(--fs-artist);
+  color: var(--c-secondary);
+}
+
+.progress-bar {
+  width: 100%;
+  height: var(--progress-h);
+  background: var(--c-track);
+  border-radius: var(--radius-bar);
+  overflow: hidden;
+}
+
+.progress-fill {
+  height: 100%;
+  background: var(--c-fill);
+  border-radius: var(--radius-bar);
+}
+
+.track-times {
+  display: flex;
+  justify-content: space-between;
+  font-size: var(--fs-meta);
+  font-variant-numeric: tabular-nums;
+  color: var(--c-secondary);
+}
+
+.unsynced-badge {
+  flex-shrink: 0;
+  font-size: var(--fs-badge);
+  color: var(--c-secondary);
+  border: var(--border-w) solid var(--c-border);
+  border-radius: var(--radius-badge);
+  padding: var(--space-xs) var(--space-badge-x);
+}
+
+/* Compact: one row, small art, title only, no times. Breakpoints are literal because CSS
+   can't use variables in container conditions. */
+@container lyra (max-height: 420px) or (max-width: 300px) {
+  .track-art {
+    width: var(--art-compact);
+    height: var(--art-compact);
+    border-radius: var(--radius-art-compact);
+  }
+
+  .track-artist,
+  .track-times {
+    display: none;
+  }
+}

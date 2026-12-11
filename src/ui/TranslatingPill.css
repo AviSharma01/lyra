@@ -1,0 +1,36 @@
+.pill {
+  flex-shrink: 0;
+  font: inherit;
+  font-size: var(--fs-badge);
+  line-height: var(--lh-tight);
+  color: var(--c-secondary);
+  background: var(--c-button);
+  border: none;
+  border-radius: var(--radius-pill);
+  padding: var(--space-xs) var(--space-sm);
+  white-space: nowrap;
+}
+
+.pill--busy {
+  animation: pill-pulse var(--dur-pulse) var(--ease-standard) infinite alternate;
+}
+
+.pill--off {
+  color: var(--c-quiet);
+  cursor: default;
+  transition: background var(--dur-hover) var(--ease-standard);
+}
+
+.pill--off:hover {
+  background: var(--c-button-hover);
+  color: var(--c-secondary);
+}
+
+@keyframes pill-pulse {
+  from {
+    opacity: 1;
+  }
+  to {
+    opacity: var(--opacity-lyric-other);
+  }
+}

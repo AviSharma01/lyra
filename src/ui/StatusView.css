@@ -1,0 +1,62 @@
+.status-view {
+  width: 100%;
+  flex: 1;
+  min-height: 0;
+  padding: 0 var(--space-lyric-x);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.status-body {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--space-md);
+  text-align: center;
+}
+
+.status-body--delayed {
+  animation: status-fade-in var(--dur-status-fade) var(--ease-standard) var(--dur-status-delay) both;
+}
+
+.status-title {
+  font-size: var(--fs-status);
+  color: var(--c-status);
+}
+
+.status-title--quiet {
+  color: var(--c-quiet);
+}
+
+.status-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: var(--space-sm);
+}
+
+.status-button {
+  font: inherit;
+  font-size: var(--fs-button);
+  color: var(--c-title);
+  background: var(--c-button);
+  border: none;
+  border-radius: var(--radius-pill);
+  padding: var(--space-button-y) var(--space-button-x);
+  cursor: default;
+  transition: background var(--dur-hover) var(--ease-standard);
+}
+
+.status-button:hover {
+  background: var(--c-button-hover);
+}
+
+@keyframes status-fade-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}

@@ -9,6 +9,7 @@ import { buildCacheKey } from "../lyrics/normalize";
 import type { LyricLine } from "../lyrics/parseLrc";
 import { trackKey } from "../lyrics/trackKey";
 import { translateSong } from "../lyrics/translate";
+import { expectedTranslations } from "../lyrics/translatePlan";
 import type { LyraAdapters, SpotifyPlayback } from "./adapters";
 import { createLookupPool } from "./lookups";
 import {
@@ -33,6 +34,8 @@ export interface LyraCore {
   toggleSongLyrics(): Promise<void>;
   // Tray "Re-translate this song": the cache entry is replaced only on success.
   retranslateSong(): Promise<void>;
+  // "Try again" after no lyrics or a failed lookup: looks the playing song up again.
+  retryLookup(): Promise<void>;
 }
 
 const FETCHING: LyricsState = { status: "fetching" };
@@ -47,6 +50,7 @@ const readyLyrics = (lines: LyricLine[], plain: boolean): LyricsState => ({
   status: "ready",
   synced: !plain,
   lines,
+  expected: expectedTranslations(lines),
 });
 
 export function createLyraCore(adapters: LyraAdapters): LyraCore {
@@ -316,6 +320,14 @@ export function createLyraCore(adapters: LyraAdapters): LyraCore {
       }
       update({ retranslating: false, translation: { status: "done", perLine: t.perLine } });
       if (t.cacheable) await cache.set(ckey, translatedEntry(lines, t.perLine, !synced));
+    },
+
+    async retryLookup() {
+      const p = playing;
+      if (!p || (state.lyrics.status !== "none" && state.lyrics.status !== "failed")) return;
+      const id = supersede();
+      update({ lyrics: FETCHING, translation: NO_TRANSLATION });
+      await show(p, id);
     },
   };
 }

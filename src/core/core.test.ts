@@ -68,7 +68,12 @@ describe("core: playback intake", () => {
 
     lrclib.answer("A", synced(lines("hello")));
     await settle();
-    expect(state().lyrics).toEqual({ status: "ready", synced: true, lines: lines("hello") });
+    expect(state().lyrics).toEqual({
+      status: "ready",
+      synced: true,
+      lines: lines("hello"),
+      expected: [false],
+    });
 
     core.playback(null);
     expect(state()).toMatchObject({ received: true, track: null, lyrics: { status: "idle" } });
@@ -253,7 +258,12 @@ describe("core: cached songs", () => {
     const { cache, lrclib, model, state, play } = setup();
     await cache.set(ckey("A"), translatedEntry(romanized(2), ["T:1", "T:2"], true));
     await play("A");
-    expect(state().lyrics).toEqual({ status: "ready", synced: false, lines: romanized(2) });
+    expect(state().lyrics).toEqual({
+      status: "ready",
+      synced: false,
+      lines: romanized(2),
+      expected: [true, true],
+    });
     expect(state().translation).toEqual({ status: "done", perLine: ["T:1", "T:2"] });
     expect(lrclib.calls).toHaveLength(0);
     expect(model.prompts).toHaveLength(0);
@@ -384,6 +394,62 @@ describe("core: tray commands", () => {
       { overridden: false, toggleEnabled: false, retranslateEnabled: false },
       { overridden: false, toggleEnabled: true, retranslateEnabled: false },
     ]);
+  });
+});
+
+describe("core: try again", () => {
+  it("looks the song up again after none, and translates the new answer", async () => {
+    const { core, lrclib, state, play } = setup();
+    await play("A");
+    lrclib.answer("A", { status: "none" });
+    await settle();
+    expect(state().lyrics.status).toBe("none");
+
+    const done = core.retryLookup();
+    expect(state().lyrics.status).toBe("fetching");
+    await settle();
+    expect(lrclib.callsFor("A")).toBe(2);
+    lrclib.answer("A", synced(romanized(2)));
+    await done;
+    expect(state().lyrics).toMatchObject({ status: "ready", lines: romanized(2) });
+    expect(state().translation).toEqual({ status: "done", perLine: ["T:1", "T:2"] });
+  });
+
+  it("also retries after a final failure", async () => {
+    const { core, lrclib, state, play } = setup();
+    await play("A");
+    lrclib.answer("A", { status: "failed", retryable: false });
+    await settle();
+    void core.retryLookup();
+    await settle();
+    expect(lrclib.callsFor("A")).toBe(2);
+    expect(state().lyrics.status).toBe("fetching");
+  });
+
+  it("does nothing while lyrics are showing or still loading", async () => {
+    const { core, lrclib, state, play } = setup();
+    await play("A");
+    await core.retryLookup();
+    expect(lrclib.callsFor("A")).toBe(1);
+    lrclib.answer("A", synced(lines("hello")));
+    await settle();
+    await core.retryLookup();
+    expect(lrclib.callsFor("A")).toBe(1);
+    expect(state().lyrics.status).toBe("ready");
+  });
+
+  it("a track change during the retry wins", async () => {
+    const { core, lrclib, state, play } = setup();
+    await play("A");
+    lrclib.answer("A", { status: "none" });
+    await settle();
+    void core.retryLookup();
+    await settle();
+    await play("B");
+    lrclib.answer("A", synced(lines("old")));
+    await settle();
+    expect(state().track?.title).toBe("B");
+    expect(state().lyrics.status).toBe("fetching");
   });
 });
 

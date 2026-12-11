@@ -1,0 +1,101 @@
+.lyric-area {
+  width: 100%;
+  padding: 0 var(--space-lyric-x);
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-between-pairs);
+}
+
+.lyric-slot {
+  height: var(--lyric-min-h);
+}
+
+/* A pair. Non-current pairs dim as a whole; the current one is full strength. */
+.lyric-line {
+  min-height: var(--lyric-min-h);
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: center;
+  gap: var(--space-pair);
+  cursor: default;
+  user-select: none;
+  opacity: var(--opacity-lyric-other);
+  transition: opacity var(--dur-fade) var(--ease-standard);
+}
+
+.lyric-line--current {
+  overflow: visible;
+  opacity: 1;
+}
+
+/* Plain lyrics have no current line, so nothing is dimmed. */
+.lyric-line--plain {
+  opacity: 1;
+}
+
+/* The foreign original, above its translation. */
+.lyric-caption {
+  font-size: var(--fs-caption);
+  line-height: var(--lh-caption);
+  color: var(--c-caption);
+}
+
+/* The meaning in English: the translation, or the line itself when already English. */
+.lyric-main {
+  font-size: var(--fs-lyric);
+  line-height: var(--lh-lyric);
+  color: var(--c-text);
+}
+
+.lyric-line--current .lyric-caption {
+  font-size: var(--fs-caption-current);
+  color: var(--c-caption-current);
+}
+
+.lyric-line--current .lyric-main {
+  font-size: var(--fs-lyric-current);
+  font-weight: var(--fw-bold);
+}
+
+/* Same line box as a one-line translation, so nothing moves when it lands. */
+.lyric-placeholder {
+  position: relative;
+  width: 100%;
+}
+
+.lyric-placeholder::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 50%;
+  width: var(--placeholder-w);
+  height: var(--placeholder-h);
+  transform: translateY(-50%);
+  border-radius: var(--radius-bar);
+  background: var(--c-placeholder);
+}
+
+/* ── Plain (unsynced) lyrics ── */
+
+.lyric-area--plain {
+  position: relative;
+}
+
+/* Moved only by the transform PlainLyricList writes each frame; no transition, since the
+   frame loop already moves it smoothly. min-height keeps a short list from drifting down. */
+.plain-list {
+  position: absolute;
+  left: var(--space-lyric-x);
+  right: var(--space-lyric-x);
+  top: 0;
+  min-height: 100%;
+  will-change: transform;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-between-pairs);
+}
