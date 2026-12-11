@@ -8,10 +8,12 @@ import { StatusView } from "./ui/StatusView";
 import { panelKey } from "./ui/panelKeys";
 import { TrackHeader } from "./ui/TrackHeader";
 import { statusScreen } from "./ui/statusScreen";
+import { useDock } from "./window/useDock";
 
-// The floating panel: theme, backing, grab handle, and the shared views laid out in a column.
+// The panel, floating or docked: theme, backing, grab handle, and the shared views laid out in a column.
 export function LyricPanel() {
   const state = useLyraState();
+  const dock = useDock();
   const [theme, setTheme] = useState<"minimal" | "immersive">("minimal");
 
   // Restore saved theme. Window starts hidden so the async read completes before first show.
@@ -50,7 +52,12 @@ export function LyricPanel() {
   }, []);
 
   return (
-    <div className="panel" data-theme={theme}>
+    <div
+      className="panel"
+      data-theme={theme}
+      data-dock={dock.edge ?? undefined}
+      data-snap-hint={dock.hint ?? undefined}
+    >
       {/* Unmounted, never src="": WebKit keeps painting the old blurred layer after an empty
           src until something else repaints that area. */}
       {state.track?.artwork && (

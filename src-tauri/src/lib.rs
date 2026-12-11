@@ -1,3 +1,4 @@
+mod dock;
 mod spotify;
 mod spotify_web;
 
@@ -14,6 +15,7 @@ use tauri_plugin_autostart::ManagerExt;
 use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut, ShortcutState};
 use tauri_plugin_positioner::{Position, WindowExt};
 use tauri_plugin_store::StoreExt;
+use tauri_plugin_window_state::StateFlags;
 
 // Last known "Title · Artist" string; None when nothing is playing.
 // Written by the poll thread, read by toggle_window for immediate tray updates.
@@ -237,6 +239,20 @@ fn hide_panel(app: tauri::AppHandle) {
     }
 }
 
+// Called once the panel has restored its dock; reopens it if it was open at quit.
+#[tauri::command]
+fn panel_ready(app: tauri::AppHandle) {
+    let was_visible = app
+        .store("settings.json")
+        .ok()
+        .and_then(|s| s.get("panelVisible"))
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    if let (true, Some(window)) = (was_visible, app.get_webview_window("main")) {
+        show_window(&app, &window);
+    }
+}
+
 // ⌃⌥⌘L and ⌃⌥⌘R. Shown beside the tray items too; the menu's own accelerators only act while
 // the menu is open.
 const SHOW_HIDE_KEYS: &str = "Ctrl+Alt+Cmd+L";
@@ -296,7 +312,13 @@ pub fn run() {
         )
         .plugin(tauri_plugin_http::init())
         .plugin(tauri_plugin_positioner::init())
-        .plugin(tauri_plugin_window_state::Builder::new().build())
+        // Not VISIBLE: panel_ready shows the panel once it has docked again, so a docked panel
+        // open at quit doesn't first appear at its clamped launch size.
+        .plugin(
+            tauri_plugin_window_state::Builder::new()
+                .with_state_flags(StateFlags::all() - StateFlags::VISIBLE)
+                .build(),
+        )
         .plugin(
             tauri_plugin_sql::Builder::new()
                 .add_migrations(
@@ -485,8 +507,17 @@ pub fn run() {
 
             #[cfg(target_os = "macos")]
             if let Some(win) = app.get_webview_window("main") {
-                apply_vibrancy(&win, NSVisualEffectMaterial::HudWindow, None, Some(14.0))
+                apply_vibrancy(&win, NSVisualEffectMaterial::HudWindow, None, None)
                     .expect("failed to apply vibrancy");
+                dock::round_corners(&win, None);
+                let w = win.clone();
+                win.on_window_event(move |event| match event {
+                    tauri::WindowEvent::Moved(position) => {
+                        dock::on_moved_or_resized(&w, Some(*position))
+                    }
+                    tauri::WindowEvent::Resized(_) => dock::on_moved_or_resized(&w, None),
+                    _ => {}
+                });
             }
 
             // Clamp the window-state-restored size to [min, max] in logical pixels.
@@ -519,7 +550,9 @@ pub fn run() {
             set_song_menu,
             open_spotify,
             control_spotify,
-            hide_panel
+            hide_panel,
+            panel_ready,
+            dock::set_panel_frame
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
@@ -547,8 +580,12 @@ fn toggle_window<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
     };
     if window.is_visible().unwrap_or(false) {
         hide_window(app, &window);
-        return;
+    } else {
+        show_window(app, &window);
     }
+}
+
+fn show_window<R: tauri::Runtime>(app: &tauri::AppHandle<R>, window: &tauri::WebviewWindow<R>) {
     // On first-ever launch there is no saved state file, so snap near the tray.
     // On subsequent launches window-state has already restored the saved position
     // during setup — do NOT override it here.
@@ -566,6 +603,9 @@ fn toggle_window<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
     let _ = window.show();
     let _ = window.set_focus();
     refresh_tray_title(app, true);
+    remember_visible(app, true);
+    // The panel re-docks: a display or the Dock may have changed while it was hidden.
+    app.emit("panel-shown", ()).ok();
 }
 
 // Hiding the app as well hands focus back to the app you were in. An accessory app left
@@ -575,6 +615,14 @@ fn hide_window<R: tauri::Runtime>(app: &tauri::AppHandle<R>, window: &tauri::Web
     #[cfg(target_os = "macos")]
     let _ = app.hide();
     refresh_tray_title(app, false);
+    remember_visible(app, false);
+}
+
+// For panel_ready at the next launch; window-state no longer restores visibility.
+fn remember_visible<R: tauri::Runtime>(app: &tauri::AppHandle<R>, visible: bool) {
+    if let Ok(store) = app.store("settings.json") {
+        store.set("panelVisible", visible);
+    }
 }
 
 // Immediate tray update — don't wait up to 1s for the next poll tick.

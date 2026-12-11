@@ -38,7 +38,7 @@ body,
   content: "";
   position: absolute;
   inset: 0;
-  border-radius: var(--radius-panel);
+  border-radius: inherit;
   background: var(--scrim);
   pointer-events: none;
   z-index: 0;
@@ -101,4 +101,72 @@ body,
   height: var(--drag-strip);
   flex-shrink: 0;
   width: 100%;
+}
+
+/* ── Docking ── */
+
+/* Flush with the screen edge; the native frost gets the same corners from Rust. */
+.panel[data-dock="left"] {
+  border-radius: 0 var(--radius-panel) var(--radius-panel) 0;
+}
+
+.panel[data-dock="right"] {
+  border-radius: var(--radius-panel) 0 0 var(--radius-panel);
+}
+
+/* The window frame jumps in one step (Tauri can't animate it), so the content settles instead.
+   One name per state: a changed animation-name is what replays it. */
+.panel {
+  animation: dock-settle-float var(--dur-dock) var(--ease-standard);
+}
+
+.panel[data-dock="left"] {
+  animation-name: dock-settle-left;
+}
+
+.panel[data-dock="right"] {
+  animation-name: dock-settle-right;
+}
+
+@keyframes dock-settle-float {
+  from {
+    opacity: var(--opacity-dock-settle);
+  }
+}
+
+@keyframes dock-settle-left {
+  from {
+    opacity: var(--opacity-dock-settle);
+  }
+}
+
+@keyframes dock-settle-right {
+  from {
+    opacity: var(--opacity-dock-settle);
+  }
+}
+
+/* The glow: a bar on the edge a drop would dock to. */
+.panel::after {
+  content: "";
+  position: absolute;
+  top: var(--radius-panel);
+  bottom: var(--radius-panel);
+  width: var(--snap-hint-w);
+  border-radius: var(--radius-pill);
+  background: var(--c-snap-hint);
+  opacity: 0;
+  transition: opacity var(--dur-hover) var(--ease-standard);
+  pointer-events: none;
+  z-index: 2;
+}
+
+.panel[data-snap-hint="left"]::after {
+  left: 0;
+  opacity: 1;
+}
+
+.panel[data-snap-hint="right"]::after {
+  right: 0;
+  opacity: 1;
 }

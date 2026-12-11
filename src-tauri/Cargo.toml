@@ -35,4 +35,5 @@ sha2 = "0.10"
 getrandom = "0.2"
 url = "2"
 tauri-plugin-global-shortcut = "2"
+objc2 = "0.6"
 

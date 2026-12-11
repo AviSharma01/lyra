@@ -21,9 +21,13 @@
   --c-control: rgba(255, 255, 255, 0.92);
   /* Behind the play/pause glyph over the compact art, so it reads on bright covers. */
   --c-art-scrim: rgba(0, 0, 0, 0.4);
+  /* The outer-edge bar while a drop would dock the panel. */
+  --c-snap-hint: rgba(255, 255, 255, 0.55);
   /* Playback controls at rest; full on header hover or keyboard focus. */
   --opacity-control: 0.35;
   --opacity-lyric-other: 0.5;
+  /* Where the content fades up from after the window docks or floats again. */
+  --opacity-dock-settle: 0.6;
 
   /* ── Type ── */
   --font: -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;
@@ -71,6 +75,7 @@
   --control-icon: 16px;
   --control-icon-compact: 14px;
   --border-w: 1px;
+  --snap-hint-w: 3px;
   --lyric-min-h: 44px;
   /* Nominal slot for the line-count maths: ~44 px pair + 20 px gap + 8 px buffer. */
   --lyric-slot: 72px;
@@ -88,6 +93,7 @@
   /* ── Motion ── */
   --dur-fade: 250ms;
   --dur-hover: 120ms;
+  --dur-dock: 180ms;
   --dur-pulse: 1600ms;
   --dur-status-fade: 400ms;
   /* A cache hit lands before this, so "Fetching…" never flashes. */
