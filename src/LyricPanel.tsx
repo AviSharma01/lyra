@@ -1,9 +1,11 @@
 import { useEffect, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { load } from "@tauri-apps/plugin-store";
+import { lyraCommands } from "./lyraCommands";
 import { useLyraState } from "./useLyraState";
 import { LyricView } from "./ui/LyricView";
 import { StatusView } from "./ui/StatusView";
+import { panelKey } from "./ui/panelKeys";
 import { TrackHeader } from "./ui/TrackHeader";
 import { statusScreen } from "./ui/statusScreen";
 
@@ -32,6 +34,19 @@ export function LyricPanel() {
     return () => {
       promise.then((u) => u());
     };
+  }, []);
+
+  // Space, ←/→, ⇧←/⇧→, Esc while the panel is focused.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const action = panelKey(e);
+      if (!action) return;
+      e.preventDefault();
+      if (action.do === "seekBy") lyraCommands.seekBy(action.deltaMs);
+      else lyraCommands[action.do]();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
   }, []);
 
   return (

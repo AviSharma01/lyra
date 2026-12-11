@@ -2,7 +2,7 @@
 import type { LyricsResult } from "../lyrics/fetchLyrics";
 import type { CachedEntry } from "../lyrics/cacheEntry";
 import type { CallModel, ModelPrompt } from "../lyrics/translate";
-import type { Clock, LyricCache, TrackRequest } from "./adapters";
+import type { Clock, LyricCache, PlayerControl, TrackRequest } from "./adapters";
 
 // Lets pending promise callbacks run; a macrotask comes after every queued microtask.
 export const settle = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
@@ -147,4 +147,30 @@ export function fakeModel() {
     },
   };
   return model;
+}
+
+// Records every control. Controls settle at once unless hold() was called; then they wait
+// for settleAll() or failAll() (Spotify refusing, or closed).
+export function fakePlayer() {
+  const sent: PlayerControl[] = [];
+  const pending: { resolve: () => void; reject: (err: Error) => void }[] = [];
+  const player = {
+    sent,
+    holding: false,
+    control: (c: PlayerControl) => {
+      sent.push(c);
+      if (!player.holding) return Promise.resolve();
+      return new Promise<void>((resolve, reject) => pending.push({ resolve, reject }));
+    },
+    hold() {
+      player.holding = true;
+    },
+    settleAll() {
+      for (const p of pending.splice(0)) p.resolve();
+    },
+    failAll() {
+      for (const p of pending.splice(0)) p.reject(new Error("Spotify not running"));
+    },
+  };
+  return player;
 }

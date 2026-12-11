@@ -14,6 +14,11 @@
   min-width: 0;
 }
 
+/* No box of its own in full, so a song without art leaves no gap. */
+.track-art-slot {
+  display: contents;
+}
+
 .track-art {
   width: var(--art-full);
   height: var(--art-full);
@@ -50,12 +55,27 @@
   color: var(--c-secondary);
 }
 
+/* A taller click target around the bar; the negative margin keeps the header's height. */
+.seek-bar {
+  width: 100%;
+  height: var(--seek-hit-h);
+  margin: calc((var(--progress-h) - var(--seek-hit-h)) / 2) 0;
+  display: flex;
+  align-items: center;
+  cursor: pointer;
+}
+
 .progress-bar {
   width: 100%;
   height: var(--progress-h);
   background: var(--c-track);
   border-radius: var(--radius-bar);
   overflow: hidden;
+  transition: height var(--dur-hover) var(--ease-standard);
+}
+
+.seek-bar:hover .progress-bar {
+  height: var(--progress-h-hover);
 }
 
 .progress-fill {
@@ -64,12 +84,28 @@
   border-radius: var(--radius-bar);
 }
 
+/* Controls centred between the times, whatever the times' widths. */
 .track-times {
-  display: flex;
-  justify-content: space-between;
+  display: grid;
+  grid-template-columns: 1fr auto 1fr;
+  align-items: center;
   font-size: var(--fs-meta);
   font-variant-numeric: tabular-nums;
   color: var(--c-secondary);
+}
+
+.track-total {
+  justify-self: end;
+}
+
+.controls-full {
+  display: flex;
+  gap: var(--space-sm);
+}
+
+.control--over-art,
+.skip-compact {
+  display: none;
 }
 
 .unsynced-badge {
@@ -84,10 +120,41 @@
 /* Compact: one row, small art, title only, no times. Breakpoints are literal because CSS
    can't use variables in container conditions. */
 @container lyra (max-height: 420px) or (max-width: 300px) {
+  .track-art-slot {
+    display: block;
+    position: relative;
+    flex-shrink: 0;
+    width: var(--art-compact);
+    height: var(--art-compact);
+  }
+
   .track-art {
     width: var(--art-compact);
     height: var(--art-compact);
     border-radius: var(--radius-art-compact);
+  }
+
+  .control--over-art {
+    display: flex;
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    border-radius: var(--radius-art-compact);
+    background: var(--c-art-scrim);
+  }
+
+  .control--over-art:hover {
+    background: var(--c-art-scrim);
+  }
+
+  .skip-compact {
+    display: flex;
+  }
+
+  .control svg {
+    width: var(--control-icon-compact);
+    height: var(--control-icon-compact);
   }
 
   .track-artist,

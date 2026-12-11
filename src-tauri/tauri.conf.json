@@ -26,6 +26,7 @@
         "maximizable": false,
         "alwaysOnTop": true,
         "visibleOnAllWorkspaces": true,
+        "acceptFirstMouse": true,
         "visible": false
       }
     ],

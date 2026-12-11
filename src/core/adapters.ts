@@ -16,6 +16,13 @@ export interface SpotifyPlayback {
   artwork_data?: string;
 }
 
+// The Rust Control enum's shape. positionMs is a whole number of ms within the track.
+export type PlayerControl =
+  | { action: "playPause" }
+  | { action: "next" }
+  | { action: "previous" }
+  | { action: "seek"; positionMs: number };
+
 export interface TrackRequest {
   track: string;
   artist: string;
@@ -45,4 +52,6 @@ export interface LyraAdapters {
   callModel: CallModel;
   clock: Clock;
   setSongMenu(menu: SongMenu): void;
+  // Settles once Spotify has run the control or refused it.
+  control(c: PlayerControl): Promise<void>;
 }

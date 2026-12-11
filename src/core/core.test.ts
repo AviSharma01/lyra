@@ -8,8 +8,8 @@ import {
 import { buildCacheKey } from "../lyrics/normalize";
 import type { LyricLine } from "../lyrics/parseLrc";
 import type { SpotifyPlayback } from "./adapters";
-import { createLyraCore, DEBOUNCE_MS, SLOW_MS } from "./core";
-import { fakeCache, fakeClock, fakeLrclib, fakeModel, settle } from "./fakes";
+import { CONTROL_HOLD_MS, createLyraCore, DEBOUNCE_MS, SLOW_MS } from "./core";
+import { fakeCache, fakeClock, fakeLrclib, fakeModel, fakePlayer, settle } from "./fakes";
 import type { LyraState, SongMenu } from "./state";
 
 const playback = (track: string, over: Partial<SpotifyPlayback> = {}): SpotifyPlayback => ({
@@ -34,6 +34,7 @@ function setup() {
   const lrclib = fakeLrclib();
   const cache = fakeCache();
   const model = fakeModel();
+  const player = fakePlayer();
   const menus: SongMenu[] = [];
   const core = createLyraCore({
     fetchLyrics: lrclib.fetchLyrics,
@@ -41,6 +42,7 @@ function setup() {
     callModel: model.callModel,
     clock,
     setSongMenu: (m) => menus.push(m),
+    control: player.control,
   });
   // Plays the track and waits out the debounce, so its lookup has started.
   async function play(track: string, over: Partial<SpotifyPlayback> = {}) {
@@ -49,7 +51,7 @@ function setup() {
   }
   const state = () => core.getState();
   const lastMenu = () => menus[menus.length - 1];
-  return { clock, lrclib, cache, model, menus, core, play, state, lastMenu };
+  return { clock, lrclib, cache, model, player, menus, core, play, state, lastMenu };
 }
 
 function expectJsonSafe(s: LyraState): void {
@@ -453,6 +455,114 @@ describe("core: try again", () => {
   });
 });
 
+describe("core: playback controls", () => {
+  it("play/pause pauses at once; a poll during the command is ignored, the next one wins", async () => {
+    const { core, clock, player, state } = setup();
+    player.hold();
+    core.playback(playback("A", { position_ms: 10_000 }));
+    await clock.advance(1_500);
+    core.playPause();
+    expect(state().tick).toEqual({ positionMs: 11_500, timestamp: 1_500, playing: false });
+    expect(player.sent).toEqual([{ action: "playPause" }]);
+
+    // Read from Spotify just before the pause landed.
+    core.playback(playback("A", { position_ms: 11_400, state: "playing" }));
+    expect(state().tick).toEqual({ positionMs: 11_500, timestamp: 1_500, playing: false });
+
+    player.settleAll();
+    await settle();
+    core.playback(playback("A", { position_ms: 11_600, state: "paused" }));
+    expect(state().tick).toEqual({ positionMs: 11_600, timestamp: 1_500, playing: false });
+  });
+
+  it("play/pause from paused plays from the same spot", () => {
+    const { core, state } = setup();
+    core.playback(playback("A", { position_ms: 30_000, state: "paused" }));
+    core.playPause();
+    expect(state().tick).toEqual({ positionMs: 30_000, timestamp: 0, playing: true });
+  });
+
+  it("seek moves the tick at once, keeps playing as it was, and sends a whole, clamped ms", async () => {
+    const { core, player, state } = setup();
+    player.hold();
+    core.playback(playback("A", { position_ms: 10_000, state: "paused" }));
+    core.seek(42_000.6);
+    expect(state().tick).toEqual({ positionMs: 42_001, timestamp: 0, playing: false });
+    core.seek(-5);
+    expect(state().tick?.positionMs).toBe(0);
+    core.seek(999_999);
+    expect(state().tick?.positionMs).toBe(200_000);
+    core.seek(Number.NaN);
+    expect(player.sent).toEqual([
+      { action: "seek", positionMs: 42_001 },
+      { action: "seek", positionMs: 0 },
+      { action: "seek", positionMs: 200_000 },
+    ]);
+
+    core.playback(playback("A", { position_ms: 10_000, state: "paused" }));
+    expect(state().tick?.positionMs).toBe(200_000);
+    player.settleAll();
+    await settle();
+    core.playback(playback("A", { position_ms: 199_000, state: "paused" }));
+    expect(state().tick?.positionMs).toBe(199_000);
+  });
+
+  it("next and previous only send; a new track's poll shows in full even while pending", () => {
+    const { core, player, state } = setup();
+    player.hold();
+    core.playback(playback("A", { position_ms: 5_000 }));
+    const before = state().tick;
+    core.next();
+    core.previous();
+    expect(state().tick).toBe(before);
+    expect(player.sent).toEqual([{ action: "next" }, { action: "previous" }]);
+
+    core.playback(playback("B", { position_ms: 0 }));
+    expect(state().track?.title).toBe("B");
+    expect(state().tick).toEqual({ positionMs: 0, timestamp: 0, playing: true });
+  });
+
+  it("does nothing while nothing is playing", () => {
+    const { core, player, state } = setup();
+    const untouched = state();
+    core.playPause();
+    core.next();
+    core.previous();
+    core.seek(1_000);
+    core.playback(null);
+    const stopped = state();
+    core.playPause();
+    core.seek(1_000);
+    expect(state()).toBe(stopped);
+    expect(untouched.tick).toBeNull();
+    expect(player.sent).toEqual([]);
+  });
+
+  it("a control that never settles holds poll ticks back for 2 s at most", async () => {
+    const { core, clock, player, state } = setup();
+    player.hold();
+    core.playback(playback("A", { position_ms: 10_000 }));
+    core.seek(50_000);
+    await clock.advance(CONTROL_HOLD_MS - 1);
+    core.playback(playback("A", { position_ms: 12_000 }));
+    expect(state().tick?.positionMs).toBe(50_000);
+    await clock.advance(1);
+    core.playback(playback("A", { position_ms: 12_000 }));
+    expect(state().tick?.positionMs).toBe(12_000);
+  });
+
+  it("a failed control stops holding at once, so the next poll corrects the tick", async () => {
+    const { core, player, state } = setup();
+    player.hold();
+    core.playback(playback("A", { position_ms: 10_000 }));
+    core.playPause();
+    player.failAll();
+    await settle();
+    core.playback(playback("A", { position_ms: 10_100, state: "playing" }));
+    expect(state().tick).toEqual({ positionMs: 10_100, timestamp: 0, playing: true });
+  });
+});
+
 describe("core: LyraState is JSON-safe", () => {
   it("survives a JSON round trip unchanged at every stage", async () => {
     const { core, lrclib, state, play } = setup();
@@ -464,6 +574,9 @@ describe("core: LyraState is JSON-safe", () => {
     expect(state().translation.status).toBe("done");
     expectJsonSafe(state());
     await core.toggleSongLyrics();
+    expectJsonSafe(state());
+    core.seek(1_234.5);
+    core.playPause();
     expectJsonSafe(state());
     core.playback(null);
     expectJsonSafe(state());

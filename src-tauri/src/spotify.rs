@@ -159,6 +159,62 @@ fn download_artwork(url: &str) -> Result<Option<String>, ()> {
     Ok(Some(format!("data:{};base64,{}", mime, encoded)))
 }
 
+// Playback controls from the panel. Seek takes a number only; no caller text reaches a script.
+#[derive(Debug, Clone, Copy, PartialEq, serde::Deserialize)]
+#[serde(
+    tag = "action",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub enum Control {
+    PlayPause,
+    Next,
+    Previous,
+    Seek { position_ms: u64 },
+}
+
+// The "is running" guard keeps a control from launching Spotify when it's closed.
+pub fn control_script(control: Control) -> String {
+    let verb = match control {
+        Control::PlayPause => "playpause".to_string(),
+        Control::Next => "next track".to_string(),
+        Control::Previous => "previous track".to_string(),
+        // Integer formatting: no float rounding and no locale decimal separator.
+        Control::Seek { position_ms } => format!(
+            "set player position to {}.{:03}",
+            position_ms / 1000,
+            position_ms % 1000
+        ),
+    };
+    format!(
+        "if application \"Spotify\" is running then\n\
+         tell application \"Spotify\" to {verb}\n\
+         end if"
+    )
+}
+
+// One script at a time, so a poll never reads Spotify midway through a control and then
+// emits a position from before it.
+static SCRIPT_LOCK: Mutex<()> = Mutex::new(());
+
+fn run_osascript(script: &str) -> Option<std::process::Output> {
+    let _guard = SCRIPT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    std::process::Command::new("osascript")
+        .arg("-e")
+        .arg(script)
+        .output()
+        .ok()
+}
+
+pub fn run_control(control: Control) -> Result<(), String> {
+    let output = run_osascript(&control_script(control)).ok_or("osascript did not run")?;
+    if output.status.success() {
+        Ok(())
+    } else {
+        Err(String::from_utf8_lossy(&output.stderr).trim().to_string())
+    }
+}
+
 #[cfg(target_os = "macos")]
 pub fn fetch_playback() -> Option<SpotifyState> {
     let script = r#"
@@ -177,11 +233,8 @@ pub fn fetch_playback() -> Option<SpotifyState> {
         end if
     "#;
 
-    let output = std::process::Command::new("osascript")
-        .arg("-e")
-        .arg(script)
-        .output()
-        .ok()?;
+    // The artwork download below stays outside the lock, so a control never waits on it.
+    let output = run_osascript(script)?;
 
     let text = String::from_utf8_lossy(&output.stdout);
     let text = text.trim();
@@ -302,6 +355,52 @@ mod tests {
         for status in [200, 301, 403, 404] {
             assert!(!is_transient_status(status), "{status}");
         }
+    }
+
+    #[test]
+    fn controls_run_fixed_verbs() {
+        assert!(control_script(Control::PlayPause).contains(" to playpause\n"));
+        assert!(control_script(Control::Next).contains(" to next track\n"));
+        assert!(control_script(Control::Previous).contains(" to previous track\n"));
+    }
+
+    #[test]
+    fn seek_formats_milliseconds_as_seconds() {
+        for (ms, secs) in [(0, "0.000"), (999, "0.999"), (61_005, "61.005")] {
+            let script = control_script(Control::Seek { position_ms: ms });
+            assert!(
+                script.contains(&format!("set player position to {secs}\n")),
+                "{script}"
+            );
+        }
+    }
+
+    #[test]
+    fn every_control_only_runs_when_spotify_is_running() {
+        for control in [
+            Control::PlayPause,
+            Control::Next,
+            Control::Previous,
+            Control::Seek { position_ms: 5000 },
+        ] {
+            assert!(
+                control_script(control).starts_with("if application \"Spotify\" is running then\n")
+            );
+        }
+    }
+
+    #[test]
+    fn controls_deserialize_from_the_frontend_shape() {
+        let parse = |json: &str| serde_json::from_str::<Control>(json).ok();
+        assert_eq!(parse(r#"{"action":"playPause"}"#), Some(Control::PlayPause));
+        assert_eq!(
+            parse(r#"{"action":"seek","positionMs":1500}"#),
+            Some(Control::Seek { position_ms: 1500 })
+        );
+        assert_eq!(parse(r#"{"action":"seek","positionMs":-1}"#), None);
+        assert_eq!(parse(r#"{"action":"seek","positionMs":1.5}"#), None);
+        assert_eq!(parse(r#"{"action":"seek","positionMs":"1; quit"}"#), None);
+        assert_eq!(parse(r#"{"action":"quit"}"#), None);
     }
 
     #[test]

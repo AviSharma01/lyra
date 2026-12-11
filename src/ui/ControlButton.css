@@ -1,0 +1,34 @@
+/* Always there at a faint level: :hover only reaches the panel while it's focused, so the
+   controls can't depend on it to appear. */
+.control {
+  flex-shrink: 0;
+  width: var(--control-size);
+  height: var(--control-size);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  border: none;
+  border-radius: var(--radius-pill);
+  background: transparent;
+  color: var(--c-control);
+  opacity: var(--opacity-control);
+  transition:
+    opacity var(--dur-hover) var(--ease-standard),
+    background var(--dur-hover) var(--ease-standard);
+}
+
+.control svg {
+  width: var(--control-icon);
+  height: var(--control-icon);
+  fill: currentColor;
+}
+
+.track-header:hover .control,
+.control:focus-visible {
+  opacity: 1;
+}
+
+.control:hover {
+  background: var(--c-button);
+}

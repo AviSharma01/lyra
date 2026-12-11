@@ -29,6 +29,11 @@ export const core = createLyraCore({
       },
     );
   },
+  // A refused control still settles; the next poll shows what Spotify really did.
+  control: (control) =>
+    invoke<void>("control_spotify", { control }).catch((err: unknown) => {
+      if (import.meta.env.DEV) console.log("[control] control_spotify error:", err);
+    }),
 });
 
 // Outside React, so StrictMode's double mount can't register the listeners twice.

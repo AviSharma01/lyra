@@ -10,7 +10,7 @@ import type { LyricLine } from "../lyrics/parseLrc";
 import { trackKey } from "../lyrics/trackKey";
 import { translateSong } from "../lyrics/translate";
 import { expectedTranslations } from "../lyrics/translatePlan";
-import type { LyraAdapters, SpotifyPlayback } from "./adapters";
+import type { LyraAdapters, PlayerControl, SpotifyPlayback } from "./adapters";
 import { createLookupPool } from "./lookups";
 import {
   initialState,
@@ -25,6 +25,8 @@ import {
 export const DEBOUNCE_MS = 400;
 // How long a lookup waits before the status reads "Still looking…".
 export const SLOW_MS = 10_000;
+// The longest a pending control holds back poll ticks, should it never settle.
+export const CONTROL_HOLD_MS = 2_000;
 
 export interface LyraCore {
   getState(): LyraState;
@@ -36,6 +38,11 @@ export interface LyraCore {
   retranslateSong(): Promise<void>;
   // "Try again" after no lyrics or a failed lookup: looks the playing song up again.
   retryLookup(): Promise<void>;
+  // Playback controls. Play/pause and seek move the tick at once; the poll corrects it.
+  playPause(): void;
+  next(): void;
+  previous(): void;
+  seek(ms: number): void;
 }
 
 const FETCHING: LyricsState = { status: "fetching" };
@@ -72,6 +79,10 @@ export function createLyraCore(adapters: LyraAdapters): LyraCore {
   let translation: AbortController | null = null;
   // Cache keys whose background upgrade failed this session; not retried until relaunch.
   const failedUpgrades = new Set<string>();
+  // A poll read just before a control lands would briefly undo its optimistic tick, so the
+  // same track's poll ticks are ignored while controls are pending (up to CONTROL_HOLD_MS).
+  let pendingControls = 0;
+  let holdUntil = 0;
 
   const pool = createLookupPool({
     fetchLyrics: adapters.fetchLyrics,
@@ -95,6 +106,17 @@ export function createLyraCore(adapters: LyraAdapters): LyraCore {
     }
     for (const listener of listeners) listener();
   }
+
+  function sendControl(c: PlayerControl): void {
+    pendingControls++;
+    holdUntil = clock.now() + CONTROL_HOLD_MS;
+    const settled = () => {
+      pendingControls--;
+    };
+    adapters.control(c).then(settled, settled);
+  }
+
+  const holdingTicks = () => pendingControls > 0 && clock.now() < holdUntil;
 
   function supersede(): number {
     gen++;
@@ -246,7 +268,7 @@ export function createLyraCore(adapters: LyraAdapters): LyraCore {
       // Same track: only the position moves. The pending lookup timer is left alone, which
       // is what keeps two quick same-key events from leaving "Fetching" stuck.
       if (key === currentKey) {
-        update({ received: true, track, tick });
+        update({ received: true, track, ...(holdingTicks() ? {} : { tick }) });
         return;
       }
 
@@ -328,6 +350,39 @@ export function createLyraCore(adapters: LyraAdapters): LyraCore {
       const id = supersede();
       update({ lyrics: FETCHING, translation: NO_TRANSLATION });
       await show(p, id);
+    },
+
+    playPause() {
+      const { track, tick } = state;
+      if (!track || !tick) return;
+      const now = clock.now();
+      const at = tick.positionMs + (tick.playing ? now - tick.timestamp : 0);
+      update({
+        tick: {
+          positionMs: Math.min(at, track.durationMs),
+          timestamp: now,
+          playing: !tick.playing,
+        },
+      });
+      sendControl({ action: "playPause" });
+    },
+
+    // The next track isn't known until the poll, and "previous" may restart the song
+    // instead, so neither guesses a tick.
+    next() {
+      if (state.track) sendControl({ action: "next" });
+    },
+
+    previous() {
+      if (state.track) sendControl({ action: "previous" });
+    },
+
+    seek(ms) {
+      const { track, tick } = state;
+      if (!track || !Number.isFinite(ms)) return;
+      const positionMs = Math.round(Math.min(Math.max(ms, 0), track.durationMs));
+      update({ tick: { positionMs, timestamp: clock.now(), playing: tick?.playing ?? false } });
+      sendControl({ action: "seek", positionMs });
     },
   };
 }

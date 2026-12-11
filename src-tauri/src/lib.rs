@@ -11,6 +11,7 @@ use tauri::{
     Emitter, Manager,
 };
 use tauri_plugin_autostart::ManagerExt;
+use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut, ShortcutState};
 use tauri_plugin_positioner::{Position, WindowExt};
 use tauri_plugin_store::StoreExt;
 
@@ -219,6 +220,56 @@ fn open_spotify() {
     });
 }
 
+// Play/pause, next, previous, seek. Off the main thread: osascript takes ~100 ms, and the
+// frontend awaits the result to know when a poll can be trusted again.
+#[tauri::command]
+async fn control_spotify(control: spotify::Control) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || spotify::run_control(control))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+// Esc in the panel. Through Rust so the tray title updates as for any other hide.
+#[tauri::command]
+fn hide_panel(app: tauri::AppHandle) {
+    if let Some(window) = app.get_webview_window("main") {
+        hide_window(&app, &window);
+    }
+}
+
+// ⌃⌥⌘L and ⌃⌥⌘R. Shown beside the tray items too; the menu's own accelerators only act while
+// the menu is open.
+const SHOW_HIDE_KEYS: &str = "Ctrl+Alt+Cmd+L";
+const RETRANSLATE_KEYS: &str = "Ctrl+Alt+Cmd+R";
+const SHORTCUT_MODS: Modifiers = Modifiers::CONTROL
+    .union(Modifiers::ALT)
+    .union(Modifiers::SUPER);
+
+// Each one on its own and never fatal: a combo that can't be registered leaves the tray
+// item working. macOS usually accepts a combo another app also holds, so a clash may go
+// unnoticed; the key then goes to whichever app macOS picks.
+fn register_shortcuts<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
+    for code in [Code::KeyL, Code::KeyR] {
+        let result = app
+            .global_shortcut()
+            .register(Shortcut::new(Some(SHORTCUT_MODS), code));
+        #[cfg(debug_assertions)]
+        if let Err(reason) = result {
+            eprintln!("Shortcut {code:?} not registered: {reason}");
+        }
+        #[cfg(not(debug_assertions))]
+        let _ = result;
+    }
+}
+
+fn on_shortcut<R: tauri::Runtime>(app: &tauri::AppHandle<R>, shortcut: &Shortcut) {
+    if shortcut.matches(SHORTCUT_MODS, Code::KeyL) {
+        toggle_window(app);
+    } else if shortcut.matches(SHORTCUT_MODS, Code::KeyR) {
+        app.emit("retranslate-song", ()).ok();
+    }
+}
+
 // Single source of truth for window bounds (logical pixels). Matches tauri.conf.json.
 const MAX_WIDTH: u32 = 360;
 const MAX_HEIGHT: u32 = 560;
@@ -233,6 +284,16 @@ pub fn run() {
             None,
         ))
         .plugin(tauri_plugin_store::Builder::new().build())
+        .plugin(
+            tauri_plugin_global_shortcut::Builder::new()
+                .with_handler(|app, shortcut, event| {
+                    // Pressed only: a key-up would toggle the panel straight back.
+                    if event.state == ShortcutState::Pressed {
+                        on_shortcut(app, shortcut);
+                    }
+                })
+                .build(),
+        )
         .plugin(tauri_plugin_http::init())
         .plugin(tauri_plugin_positioner::init())
         .plugin(tauri_plugin_window_state::Builder::new().build())
@@ -307,7 +368,7 @@ pub fn run() {
                 "song_retranslate",
                 "Re-translate this song",
                 false,
-                None::<&str>,
+                Some(RETRANSLATE_KEYS),
             )?;
             app.manage(SongMenu {
                 toggle: song_toggle.clone(),
@@ -315,7 +376,7 @@ pub fn run() {
             });
             let song_separator = PredefinedMenuItem::separator(app)?;
             let show_hide =
-                MenuItem::with_id(app, "show_hide", "Show/Hide", true, None::<&str>)?;
+                MenuItem::with_id(app, "show_hide", "Show/Hide", true, Some(SHOW_HIDE_KEYS))?;
             let quit = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
             let menu = Menu::with_items(
                 app,
@@ -443,6 +504,8 @@ pub fn run() {
                 }
             }
 
+            register_shortcuts(app.handle());
+
             #[cfg(target_os = "macos")]
             start_poll(
                 app.handle().clone(),
@@ -452,7 +515,12 @@ pub fn run() {
 
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![set_song_menu, open_spotify])
+        .invoke_handler(tauri::generate_handler![
+            set_song_menu,
+            open_spotify,
+            control_spotify,
+            hide_panel
+        ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
 }
@@ -477,34 +545,47 @@ fn toggle_window<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
     let Some(window) = app.get_webview_window("main") else {
         return;
     };
-    let will_be_visible = if window.is_visible().unwrap_or(false) {
-        let _ = window.hide();
-        false
-    } else {
-        // On first-ever launch there is no saved state file, so snap near the tray.
-        // On subsequent launches window-state has already restored the saved position
-        // during setup — do NOT override it here.
-        let has_saved_position = app
-            .path()
-            .app_data_dir()
-            .map(|d| d.join(".window-state.json").exists())
-            .unwrap_or(true);
-        if !has_saved_position {
-            let _ = window.move_window(Position::TrayCenter);
-        }
-        let _ = window.show();
-        let _ = window.set_focus();
-        true
-    };
+    if window.is_visible().unwrap_or(false) {
+        hide_window(app, &window);
+        return;
+    }
+    // On first-ever launch there is no saved state file, so snap near the tray.
+    // On subsequent launches window-state has already restored the saved position
+    // during setup — do NOT override it here.
+    let has_saved_position = app
+        .path()
+        .app_data_dir()
+        .map(|d| d.join(".window-state.json").exists())
+        .unwrap_or(true);
+    if !has_saved_position {
+        let _ = window.move_window(Position::TrayCenter);
+    }
+    // Undoes hide_window's app.hide(); otherwise the window can't come back.
+    #[cfg(target_os = "macos")]
+    let _ = app.show();
+    let _ = window.show();
+    let _ = window.set_focus();
+    refresh_tray_title(app, true);
+}
 
-    // Immediate tray update — don't wait up to 1s for the next poll tick.
+// Hiding the app as well hands focus back to the app you were in. An accessory app left
+// active with no window keeps it, and your next keystrokes go nowhere.
+fn hide_window<R: tauri::Runtime>(app: &tauri::AppHandle<R>, window: &tauri::WebviewWindow<R>) {
+    let _ = window.hide();
+    #[cfg(target_os = "macos")]
+    let _ = app.hide();
+    refresh_tray_title(app, false);
+}
+
+// Immediate tray update — don't wait up to 1s for the next poll tick.
+fn refresh_tray_title<R: tauri::Runtime>(app: &tauri::AppHandle<R>, window_visible: bool) {
     let full_text = app
         .state::<NowPlayingText>()
         .0
         .lock()
         .ok()
         .and_then(|g| g.clone());
-    apply_tray_title(app, full_text.as_deref(), will_be_visible);
+    apply_tray_title(app, full_text.as_deref(), window_visible);
 }
 
 #[cfg(test)]
