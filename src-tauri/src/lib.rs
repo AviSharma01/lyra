@@ -338,6 +338,13 @@ pub fn run() {
                               album TEXT, duration_ms INTEGER, outcome TEXT, reason TEXT, \
                               detail TEXT)",
                         kind: tauri_plugin_sql::MigrationKind::Up,
+                    },
+                    // In a file so the frontend tests run the same SQL.
+                    tauri_plugin_sql::Migration {
+                        version: 3,
+                        description: "cache_last_used",
+                        sql: include_str!("../migrations/003_cache_last_used.sql"),
+                        kind: tauri_plugin_sql::MigrationKind::Up,
                     }],
                 )
                 .build(),

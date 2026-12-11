@@ -36,6 +36,8 @@ export interface LookupLogRow {
 }
 
 const MAX_LOG_ROWS = 1000;
+// Dev builds keep raw response bodies only on the newest rows; the rest keep the summary.
+const MAX_BODY_ROWS = 50;
 
 // Response bodies hold full lyrics, so only dev builds keep them.
 function storedDetail(detail: LookupDetail): LookupDetail {
@@ -63,6 +65,14 @@ export async function writeLookupLog(row: LookupLogRow): Promise<void> {
     await conn.execute(
       "DELETE FROM lookup_log WHERE id NOT IN (SELECT id FROM lookup_log ORDER BY id DESC LIMIT ?)",
       [MAX_LOG_ROWS],
+    );
+    // No-op in release builds, which never store bodies.
+    await conn.execute(
+      `UPDATE lookup_log SET detail = json_remove(detail, '$.exactBody', '$.searchBody')
+       WHERE id < (SELECT id FROM lookup_log ORDER BY id DESC LIMIT 1 OFFSET ?)
+         AND (json_extract(detail, '$.exactBody') IS NOT NULL
+           OR json_extract(detail, '$.searchBody') IS NOT NULL)`,
+      [MAX_BODY_ROWS - 1],
     );
   } catch (err) {
     if (import.meta.env.DEV) console.log("[lookup-log] write error:", err);
