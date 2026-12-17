@@ -160,7 +160,7 @@ fn download_artwork(url: &str) -> Result<Option<String>, ()> {
 }
 
 // Playback controls from the panel. Seek takes a number only; no caller text reaches a script.
-#[derive(Debug, Clone, Copy, PartialEq, serde::Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(
     tag = "action",
     rename_all = "camelCase",

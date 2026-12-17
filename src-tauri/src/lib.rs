@@ -1,3 +1,4 @@
+mod bridge;
 mod dock;
 mod spotify;
 mod spotify_web;
@@ -286,6 +287,73 @@ fn on_shortcut<R: tauri::Runtime>(app: &tauri::AppHandle<R>, shortcut: &Shortcut
     }
 }
 
+// The messages bridgeMessages (src/core/bridge.ts) says a hub needs to catch up.
+#[tauri::command]
+fn bridge_publish(bridge: tauri::State<bridge::Bridge>, messages: Vec<serde_json::Value>) {
+    bridge.publish(messages);
+}
+
+// False if it can't: another Lyra has the socket, say.
+fn start_bridge(app: &tauri::AppHandle) -> bool {
+    let commands = app.clone();
+    let result = app
+        .path()
+        .app_data_dir()
+        .map_err(|e| e.to_string())
+        .and_then(|folder| {
+            app.state::<bridge::Bridge>()
+                .start(&folder.join("bridge.sock"), move |command| {
+                    run_bridge_command(&commands, command)
+                })
+                .map_err(|e| e.to_string())
+        });
+    #[cfg(debug_assertions)]
+    if let Err(reason) = &result {
+        eprintln!("Notch bridge not started: {reason}");
+    }
+    result.is_ok()
+}
+
+// Playback goes through the core, like the panel's own buttons, so the position moves at once.
+fn run_bridge_command(app: &tauri::AppHandle, command: bridge::Command) {
+    use bridge::Command;
+    use spotify::Control;
+    let control = match command {
+        Command::PlayPause => Control::PlayPause,
+        Command::Next => Control::Next,
+        Command::Previous => Control::Previous,
+        Command::Seek { position_ms } => Control::Seek { position_ms },
+        Command::Retranslate => {
+            app.emit("retranslate-song", ()).ok();
+            return;
+        }
+        Command::ShowPanel => return set_panel_visible(app, true),
+        Command::HidePanel => return set_panel_visible(app, false),
+    };
+    app.emit("bridge-control", control).ok();
+}
+
+fn set_panel_visible(app: &tauri::AppHandle, visible: bool) {
+    let handle = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        let Some(window) = handle.get_webview_window("main") else {
+            return;
+        };
+        if visible {
+            show_window(&handle, &window);
+        } else if window.is_visible().unwrap_or(false) {
+            hide_window(&handle, &window);
+        }
+    });
+}
+
+fn publish_panel<R: tauri::Runtime>(app: &tauri::AppHandle<R>, visible: bool) {
+    app.state::<bridge::Bridge>()
+        .publish(vec![serde_json::json!({
+            "v": 1, "type": "panel", "visible": visible
+        })]);
+}
+
 // Single source of truth for window bounds (logical pixels). Matches tauri.conf.json.
 const MAX_WIDTH: u32 = 360;
 const MAX_HEIGHT: u32 = 560;
@@ -351,6 +419,9 @@ pub fn run() {
         )
         .setup(|app| {
             app.manage(NowPlayingText(Mutex::new(None)));
+            app.manage(bridge::Bridge::new());
+            // Hidden until panel_ready.
+            publish_panel(app.handle(), false);
 
             // Enable launch-at-login once; skip if already registered to avoid rewriting the plist.
             let launcher = app.autolaunch();
@@ -378,6 +449,17 @@ pub fn run() {
             )?;
             let theme_menu = Submenu::with_items(
                 app, "Theme", true, &[&theme_minimal, &theme_immersive],
+            )?;
+
+            let bridge_on = app
+                .store("settings.json")
+                .ok()
+                .and_then(|s| s.get("bridgeEnabled"))
+                .and_then(|v| v.as_bool())
+                .unwrap_or(true)
+                && start_bridge(app.handle());
+            let bridge_item = CheckMenuItem::with_id(
+                app, "notch_bridge", "Notch bridge", true, bridge_on, None::<&str>,
             )?;
 
             // Disabled display item at the top of the dropdown; text updated by the poll.
@@ -417,6 +499,7 @@ pub fn run() {
                     &song_separator,
                     &show_hide,
                     &theme_menu,
+                    &bridge_item,
                     &quit,
                 ],
             )?;
@@ -478,6 +561,20 @@ pub fn run() {
                         let _ = minimal_ref.set_checked(false);
                         let _ = immersive_ref.set_checked(true);
                         app.emit("set-theme", "immersive").ok();
+                    }
+                    "notch_bridge" => {
+                        let bridge = app.state::<bridge::Bridge>();
+                        let turn_on = !bridge.is_running();
+                        if turn_on {
+                            start_bridge(app);
+                        } else {
+                            bridge.stop();
+                        }
+                        if let Ok(store) = app.store("settings.json") {
+                            store.set("bridgeEnabled", turn_on);
+                        }
+                        // The click already flipped the checkmark; show what really happened.
+                        let _ = bridge_item.set_checked(bridge.is_running());
                     }
                     "spotify_connect" => {
                         if let Some(m) = &spotify_menu {
@@ -559,6 +656,7 @@ pub fn run() {
             control_spotify,
             hide_panel,
             panel_ready,
+            bridge_publish,
             dock::set_panel_frame
         ])
         .run(tauri::generate_context!())
@@ -611,6 +709,7 @@ fn show_window<R: tauri::Runtime>(app: &tauri::AppHandle<R>, window: &tauri::Web
     let _ = window.set_focus();
     refresh_tray_title(app, true);
     remember_visible(app, true);
+    publish_panel(app, true);
     // The panel re-docks: a display or the Dock may have changed while it was hidden.
     app.emit("panel-shown", ()).ok();
 }
@@ -623,6 +722,7 @@ fn hide_window<R: tauri::Runtime>(app: &tauri::AppHandle<R>, window: &tauri::Web
     let _ = app.hide();
     refresh_tray_title(app, false);
     remember_visible(app, false);
+    publish_panel(app, false);
 }
 
 // For panel_ready at the next launch; window-state no longer restores visibility.
